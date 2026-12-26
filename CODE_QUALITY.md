@@ -104,7 +104,7 @@ export SONAR_TOKEN=replace-with-a-project-analysis-token
 
 工作流在 `master` / `main` push、pull request 和手工触发时执行，默认只有 `contents: read` 权限，不使用 `pull_request_target` 或真实模型密钥。
 
-- `Backend verify`：JDK 25、仓库 Maven Wrapper，先从公开仓库 `xiaojin99/a-stock-crawler` 固定提交 `29dc22ff55dcb8bbfcc1ad9e870a22292b4b2e7a` 安装 `stock-crawler:1.0-SNAPSHOT`，再执行 `./mvnw -B -ntp verify`。Testcontainers 使用 runner 的 Docker，未配置跳过集成测试。
+- `Backend verify`：JDK 25、仓库 Maven Wrapper，先从公开仓库 `xiaojin99/a-stock-crawler` 固定提交 `561768fe07273c6d55e5de9187143fe5127f0cca` 安装 `stock-crawler:1.0-SNAPSHOT`，再执行 `./mvnw -B -ntp verify`。Testcontainers 使用 runner 的 Docker，未配置跳过集成测试。
 - CI 将各模块的 Surefire 测试和 SpotBugs 问题数量写入 Actions 运行摘要，不上传报告制品。缺失报告以 `—` 标记。排查失败时查看 Maven 步骤日志，或在本地运行 `./mvnw -B -ntp verify` 后查看各模块的 `target/surefire-reports/` 和 `target/spotbugsXml.xml`。
 - `Frontend test and build`：Node.js 24，pnpm 版本从 `package.json` 读取，执行锁定安装、`pnpm test:unit` 与 `pnpm build`（含构建体积检查）。
 - Actions 依赖固定提交 SHA。爬虫提交升级必须确认远端可访问并重新运行完整后端检查，不能只更新本地 SNAPSHOT。
