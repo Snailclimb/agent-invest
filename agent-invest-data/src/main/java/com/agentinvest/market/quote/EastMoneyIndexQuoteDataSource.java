@@ -6,8 +6,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stock.crawler.datasource.MarketDataSource;
 import com.stock.crawler.model.KLineData;
 import com.stock.crawler.model.StockQuote;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -16,9 +18,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -28,7 +32,9 @@ import org.springframework.web.client.RestClientResponseException;
 @Slf4j
 public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
 
-    private static final String SOURCE_NAME = "EastMoneyIndex";
+    static final String SOURCE_NAME = "EastMoneyIndex";
+    private static final Pattern INDEX_CODE = Pattern.compile("sh000[0-9]{3}|sz399[0-9]{3}");
+    private static final Duration FAILURE_COOLDOWN = Duration.ofMinutes(5);
     private static final String QUOTE_URL =
             "https://push2.eastmoney.com/api/qt/ulist.np/get"
                     + "?fltt=2&fields=f12,f13,f14,f2,f3,f4,f5,f6,f15,f16,f17,f18,f124"
@@ -37,6 +43,8 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
 
     private final BodyFetcher bodyFetcher;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
+    private volatile Instant retryAt = Instant.MIN;
 
     public EastMoneyIndexQuoteDataSource(
             OutboundHttpClientFactory httpClientFactory,
@@ -49,8 +57,13 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
     }
 
     EastMoneyIndexQuoteDataSource(BodyFetcher bodyFetcher, ObjectMapper objectMapper) {
+        this(bodyFetcher, objectMapper, Clock.systemUTC());
+    }
+
+    EastMoneyIndexQuoteDataSource(BodyFetcher bodyFetcher, ObjectMapper objectMapper, Clock clock) {
         this.bodyFetcher = Objects.requireNonNull(bodyFetcher, "bodyFetcher");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
@@ -61,7 +74,7 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
     @Override
     public List<StockQuote> getRealTimeQuotes(List<String> stockCodes) {
         Map<String, String> requestedBySecId = resolveIndexSecIds(stockCodes);
-        if (requestedBySecId.isEmpty()) {
+        if (requestedBySecId.isEmpty() || !isAvailable()) {
             return List.of();
         }
         String url = String.format(QUOTE_URL, String.join(",", requestedBySecId.keySet()));
@@ -69,6 +82,9 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
             String body = bodyFetcher.fetch(url);
             return parseQuotes(body, requestedBySecId);
         } catch (RuntimeException ex) {
+            if (!Thread.currentThread().isInterrupted() && shouldBackOff(ex)) {
+                startCooldown();
+            }
             logQuoteFailure(requestedBySecId.size(), ex);
             return List.of();
         }
@@ -91,7 +107,12 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
 
     @Override
     public boolean isAvailable() {
-        return true;
+        return !clock.instant().isBefore(retryAt);
+    }
+
+    // Only this index endpoint backs off. Tencent is admitted separately by the quote pipeline.
+    void startCooldown() {
+        retryAt = clock.instant().plus(FAILURE_COOLDOWN);
     }
 
     @Override
@@ -144,7 +165,7 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
                 .open(decimal(row.path("f17")))
                 .high(decimal(row.path("f15")))
                 .low(decimal(row.path("f16")))
-                .volume(longValue(row.path("f5")))
+                .volume(volumeInShares(row.path("f5")))
                 .amount(decimal(row.path("f6")))
                 .change(decimal(row.path("f4")))
                 .changePercent(changePercent)
@@ -164,8 +185,16 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
                 codeCount, ex.getMessage(), ex);
     }
 
+    private boolean shouldBackOff(RuntimeException ex) {
+        if (ex instanceof RestClientResponseException response) {
+            return response.getStatusCode().is5xxServerError() || response.getStatusCode().value() == 429;
+        }
+        // A truncated body can fail after the headers have already been read.
+        return ex instanceof ResourceAccessException || ex instanceof RestClientException && ex.getCause() instanceof IOException;
+    }
+
     private boolean isExpectedUpstreamFailure(RuntimeException ex) {
-        return ex instanceof RestClientResponseException || ex instanceof ResourceAccessException;
+        return ex instanceof RestClientResponseException || shouldBackOff(ex);
     }
 
     private String conciseMessage(RuntimeException ex) {
@@ -191,14 +220,13 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
         return result;
     }
 
+    static boolean isIndexCode(String code) {
+        return INDEX_CODE.matcher(code).matches();
+    }
+
     private String toIndexSecId(String code) {
-        if (code.matches("^sh000\\d{3}$")) {
-            return "1." + code.substring(2);
-        }
-        if (code.matches("^sz399\\d{3}$")) {
-            return "0." + code.substring(2);
-        }
-        return null;
+        if (!isIndexCode(code)) return null;
+        return (code.startsWith("sh") ? "1." : "0.") + code.substring(2);
     }
 
     private String secIdFromRow(JsonNode row) {
@@ -217,7 +245,7 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
     }
 
     private static BodyFetcher buildRestClientFetcher(OutboundHttpClientFactory httpClientFactory) {
-        RestClient client = httpClientFactory.restClient(Duration.ofSeconds(3), Duration.ofSeconds(8));
+        RestClient client = httpClientFactory.restClient(Duration.ofMillis(800), Duration.ofSeconds(1));
         return url -> client.get()
                 .uri(URI.create(url))
                 .header(HttpHeaders.REFERER, "https://quote.eastmoney.com/")
@@ -247,6 +275,12 @@ public final class EastMoneyIndexQuoteDataSource implements MarketDataSource {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    // 东财指数 f5 为手，StockQuote 和腾讯行情统一使用股。
+    private Long volumeInShares(JsonNode node) {
+        Long lots = longValue(node);
+        return lots == null || lots < 0 || lots > Long.MAX_VALUE / 100 ? null : lots * 100;
     }
 
     private Long longValue(JsonNode node) {

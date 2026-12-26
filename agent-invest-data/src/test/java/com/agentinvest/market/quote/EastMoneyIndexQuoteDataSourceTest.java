@@ -1,9 +1,14 @@
 package com.agentinvest.market.quote;
 
 import com.stock.crawler.model.StockQuote;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.EOFException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.Test;
@@ -11,8 +16,12 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(OutputCaptureExtension.class)
 class EastMoneyIndexQuoteDataSourceTest {
@@ -52,6 +61,7 @@ class EastMoneyIndexQuoteDataSourceTest {
                 .containsExactly("上证指数", "深证成指", "创业板指");
         assertThat(quotes.get(0).getPrice()).isEqualByComparingTo(new BigDecimal("3967.13"));
         assertThat(quotes.get(0).getChangePercent()).isEqualByComparingTo(new BigDecimal("1.36"));
+        assertThat(quotes.getFirst().getVolume()).isEqualTo(53_481_234_500L);
         assertThat(quotes.get(1).getPrice()).isEqualByComparingTo(new BigDecimal("14924.87"));
         assertThat(quotes.get(2).getPrice()).isEqualByComparingTo(new BigDecimal("3851.14"));
         assertThat(quotes).allSatisfy(quote -> assertThat(quote.getSource()).isEqualTo("EastMoneyIndex"));
@@ -77,6 +87,49 @@ class EastMoneyIndexQuoteDataSourceTest {
     }
 
     @Test
+    void disconnectSkipsFurtherRequestsUntilFirstRealCallAfterCooldown() {
+        Clock clock = mock(Clock.class);
+        Instant start = Instant.parse("2026-07-10T02:00:00Z");
+        when(clock.instant()).thenReturn(start);
+        AtomicInteger calls = new AtomicInteger();
+        var source = new EastMoneyIndexQuoteDataSource(url -> {
+            if (calls.incrementAndGet() == 1) {
+                throw new ResourceAccessException("HTTP/1.1 header parser received no bytes");
+            }
+            return """
+                    {"data":{"diff":[{"f12":"000001","f13":1,"f2":3967.13,"f3":1.36}]}}
+                    """;
+        }, new ObjectMapper(), clock);
+        List<String> codes = List.of("sh000001");
+
+        assertThat(source.getRealTimeQuotes(codes)).isEmpty();
+        when(clock.instant()).thenReturn(start.plusSeconds(299));
+        assertThat(source.isAvailable()).isFalse();
+        assertThat(source.getRealTimeQuotes(codes)).isEmpty();
+        assertThat(calls.get()).isOne();
+        when(clock.instant()).thenReturn(start.plusSeconds(300));
+        assertThat(source.isAvailable()).isTrue();
+        assertThat(source.getRealTimeQuotes(codes)).extracting(StockQuote::getCode).containsExactly("sh000001");
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void truncatedResponseBodyAlsoTriggersCooldown() {
+        var source = new EastMoneyIndexQuoteDataSource(url -> {
+            throw new RestClientException("Error reading response", new EOFException());
+        });
+        assertThat(source.getRealTimeQuotes(List.of("sz399001"))).isEmpty();
+        assertThat(source.isAvailable()).isFalse();
+    }
+
+    @Test
+    void missingIndexIsNotATransportFailure() {
+        var source = new EastMoneyIndexQuoteDataSource(url -> "{\"data\":{\"diff\":[]}}");
+        assertThat(source.getRealTimeQuotes(List.of("sh000985"))).isEmpty();
+        assertThat(source.isAvailable()).isTrue();
+    }
+
+    @Test
     void logsExpectedHttpFailureWithoutStacktrace(CapturedOutput output) {
         EastMoneyIndexQuoteDataSource source = new EastMoneyIndexQuoteDataSource(url -> {
             throw new HttpServerErrorException(
@@ -89,6 +142,7 @@ class EastMoneyIndexQuoteDataSourceTest {
         List<StockQuote> quotes = source.getRealTimeQuotes(List.of("sh000001"));
 
         assertThat(quotes).isEmpty();
+        assertThat(source.isAvailable()).isFalse();
         assertThat(output).contains("eastmoney_index_quote_failed codeCount=1");
         assertThat(output).contains("errorType=HttpServerErrorException");
         assertThat(output).doesNotContain("at org.springframework.web.client");

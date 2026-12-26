@@ -4,14 +4,18 @@ import com.agentinvest.market.health.DataSourceHealthService;
 import com.agentinvest.market.infrastructure.RedisLeaseService;
 import com.agentinvest.market.infrastructure.RedisTokenBucketService;
 import com.stock.crawler.datasource.MarketDataSource;
+import com.stock.crawler.datasource.TencentDataSource;
 import com.stock.crawler.model.KLineData;
 import com.stock.crawler.model.StockQuote;
+import com.stock.crawler.util.CrawlerRequestPolicy;
+import com.stock.crawler.util.HttpUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SessionCallback;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.web.client.ResourceAccessException;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -24,6 +28,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,6 +39,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
@@ -328,6 +338,151 @@ class QuoteServiceTest {
         assertThat(quotes).hasSize(1);
         assertThat(quotes.getFirst().getSource()).isEqualTo("EastMoneyIndex");
         assertThat(quotes.getFirst().getPrice()).isEqualByComparingTo(new BigDecimal("3967.13"));
+    }
+
+    @Test
+    void disconnectedIndexFallsBackInTheSameBatchAndSkipsEastMoneyDuringCooldown() {
+        AtomicInteger attempts = new AtomicInteger();
+        var index = new EastMoneyIndexQuoteDataSource(url -> {
+            attempts.incrementAndGet();
+            throw new ResourceAccessException("HTTP/1.1 header parser received no bytes");
+        });
+        List<MarketDataSource> sources = List.of(index, new TencentDataSource());
+        when(healthService.getAvailableQuoteSources()).thenReturn(sources);
+        var budget = mock(RedisTokenBucketService.class);
+        when(budget.tryAcquire("eastmoney", Duration.ofSeconds(2), 1)).thenReturn(true);
+        when(budget.tryAcquire("tencent", Duration.ofMillis(500), 2)).thenReturn(true);
+        var service = new QuoteService(sources, redisTemplate, healthService, null, budget);
+
+        // Only mock the transport. Exercise the crawler's JVM HTTP classes and real Tencent parser.
+        try (var http = mockStatic(HttpUtils.class)) {
+            String url = "https://qt.gtimg.cn/q=sh000001";
+            String row = "v_sh000001=\"1~上证指数~000001~3967.13~3913.71~3915~534812345"
+                    + "~".repeat(24) + "20260710150100~53.42~1.36~3970~3910\";";
+            http.when(() -> HttpUtils.getWithCharset(url, HttpUtils.GBK, CrawlerRequestPolicy.interactive()))
+                    .thenReturn(row);
+            for (int i = 0; i < 2; i++) {
+                var quote = service.getQuote("000001.SH");
+                assertThat(quote.getSource()).isEqualTo("Tencent");
+                assertThat(quote.getPrice()).isEqualByComparingTo("3967.13");
+                assertThat(quote.getChangePercent()).isEqualByComparingTo("1.36");
+                assertThat(quote.getVolume()).isEqualTo(53_481_234_500L);
+                assertThat(quote.getTime()).isEqualTo(LocalDateTime.of(2026, 7, 10, 15, 1));
+                assertThat(quote.isStale()).isFalse();
+            }
+            http.verify(() -> HttpUtils.getWithCharset(url, HttpUtils.GBK, CrawlerRequestPolicy.interactive()), times(2));
+        }
+        assertThat(attempts.get()).isOne();
+        verify(healthService).markQuoteFailure(eq("EastMoneyIndex"), any(String.class));
+        verify(budget).tryAcquire("eastmoney", Duration.ofSeconds(2), 1);
+        verify(budget, times(2)).tryAcquire("tencent", Duration.ofMillis(500), 2);
+    }
+
+    @Test
+    void slowIndexIsCancelledBeforeTencentFallback() {
+        var cancelled = new CountDownLatch(1);
+        var index = new EastMoneyIndexQuoteDataSource(url -> {
+            try {
+                cancelled.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException expected) {
+                cancelled.countDown();
+                Thread.currentThread().interrupt();
+            }
+            return "";
+        });
+        var tencent = new RecordingDataSource(List.of(tencentClose()));
+        List<MarketDataSource> sources = List.of(index, tencent);
+        when(healthService.getAvailableQuoteSources()).thenReturn(sources);
+        var service = new QuoteService(sources, redisTemplate, healthService);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            service.setQuoteExecutor(executor);
+            assertThat(service.getQuote("sh000001").getSource()).isEqualTo("Tencent");
+        }
+        assertThat(cancelled.getCount()).isZero();
+        assertThat(index.isAvailable()).isFalse();
+        assertThat(tencent.batches).containsExactly(List.of("sh000001"));
+    }
+
+    @Test
+    void healthyPrimaryAvoidsExtraCallsAndOnlyMissingCodesGoToTencent() {
+        var index = new EastMoneyIndexQuoteDataSource(url -> """
+                {"data":{"diff":[{"f12":"000001","f13":1,"f2":3967.13,"f3":1.36}]}}
+                """);
+        var tencent = new RecordingDataSource();
+        List<MarketDataSource> sources = List.of(index, tencent);
+        when(healthService.getAvailableQuoteSources()).thenReturn(sources);
+        var service = new QuoteService(sources, redisTemplate, healthService);
+
+        assertThat(service.getQuote("sh000001").getSource()).isEqualTo("EastMoneyIndex");
+        assertThat(tencent.batches).isEmpty();
+        var quotes = service.getRealTimeQuotes(List.of("000001", "000001.SH", "399006.SZ", "sh000001"));
+        assertThat(quotes).extracting(StockQuote::getCode).containsExactly("sz000001", "sh000001", "sz399006");
+        assertThat(quotes).extracting(StockQuote::getSource).containsExactly("Tencent", "EastMoneyIndex", "Tencent");
+        assertThat(tencent.batches).containsExactly(List.of("sz000001", "sz399006"));
+    }
+
+    @Test
+    void ordinaryStocksDoNotConsumeTheIndexBudget() {
+        var index = new EastMoneyIndexQuoteDataSource(url -> { throw new AssertionError(url); });
+        var tencent = new RecordingDataSource();
+        List<MarketDataSource> sources = List.of(index, tencent);
+        when(healthService.getAvailableQuoteSources()).thenReturn(sources);
+        var budget = mock(RedisTokenBucketService.class);
+        when(budget.tryAcquire("tencent", Duration.ofMillis(500), 2)).thenReturn(true);
+        var service = new QuoteService(sources, redisTemplate, healthService, null, budget);
+
+        service.getRealTimeQuotes(List.of("000001", "600519"));
+        verify(budget, never()).tryAcquire("eastmoney", Duration.ofSeconds(2), 1);
+        assertThat(tencent.batches).containsExactly(List.of("sz000001", "sh600519"));
+    }
+
+    @Test
+    void cooldownReusesCompleteTencentCloseButStillRefreshesIntradayAndPreviousDaySnapshots() {
+        var index = new EastMoneyIndexQuoteDataSource(url -> { throw new AssertionError(url); });
+        index.startCooldown();
+        var tencent = new RecordingDataSource(List.of(tencentClose()));
+        List<MarketDataSource> sources = List.of(index, tencent);
+        when(healthService.getAvailableQuoteSources()).thenReturn(sources);
+        var intraday = tencentClose();
+        intraday.setTime(LocalDateTime.of(2026, 7, 10, 14, 59));
+        var previousDay = tencentClose();
+        previousDay.setTime(LocalDateTime.of(2026, 7, 9, 15, 1));
+        when(valueOperations.get("market:quote:stale:sh000001"))
+                .thenReturn(tencentClose(), intraday, previousDay);
+        var postClose = Clock.fixed(Instant.parse("2026-07-10T10:00:00Z"), ZoneId.of("Asia/Shanghai"));
+        var service = new QuoteService(sources, redisTemplate, healthService, null, null, postClose);
+
+        assertThat(service.getQuote("sh000001").isStale()).isTrue();
+        assertThat(tencent.batches).isEmpty();
+        assertThat(service.getQuote("sh000001").isStale()).isFalse();
+        assertThat(service.getQuote("sh000001").isStale()).isFalse();
+        assertThat(tencent.batches).hasSize(2);
+    }
+
+    @Test
+    void weekendCooldownOnlyReusesTheMostRecentTradingDayClose() {
+        var index = new EastMoneyIndexQuoteDataSource(url -> { throw new AssertionError(url); });
+        index.startCooldown();
+        var tencent = new RecordingDataSource(List.of(tencentClose()));
+        List<MarketDataSource> sources = List.of(index, tencent);
+        when(healthService.getAvailableQuoteSources()).thenReturn(sources);
+        var thursday = tencentClose();
+        thursday.setTime(LocalDateTime.of(2026, 7, 9, 15, 1));
+        when(valueOperations.get("market:quote:stale:sh000001")).thenReturn(tencentClose(), thursday);
+        var saturday = Clock.fixed(Instant.parse("2026-07-11T02:00:00Z"), ZoneId.of("Asia/Shanghai"));
+        var service = new QuoteService(sources, redisTemplate, healthService, null, null, saturday);
+
+        assertThat(service.getQuote("sh000001").isStale()).isTrue();
+        assertThat(tencent.batches).isEmpty();
+        assertThat(service.getQuote("sh000001").isStale()).isFalse();
+        assertThat(tencent.batches).containsExactly(List.of("sh000001"));
+    }
+
+    private static StockQuote tencentClose() {
+        return StockQuote.builder().code("sh000001").source("Tencent")
+                .price(new BigDecimal("3967.13")).preClose(new BigDecimal("3913.71"))
+                .changePercent(new BigDecimal("1.36"))
+                .time(LocalDateTime.of(2026, 7, 10, 15, 1)).build();
     }
 
     @Test

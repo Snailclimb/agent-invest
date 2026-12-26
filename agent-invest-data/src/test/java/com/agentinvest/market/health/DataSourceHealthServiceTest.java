@@ -158,9 +158,10 @@ class DataSourceHealthServiceTest {
         CountDownLatch activeCalls = new CountDownLatch(2);
         StubDataSource active = new StubDataSource("Sina", 1, activeCalls, true);
         StubDataSource eastMoney = new StubDataSource("EastMoney", 2, new CountDownLatch(1), true);
+        StubDataSource index = new StubDataSource("EastMoneyIndex", -10, new CountDownLatch(1), true);
         StubDataSource baiduKLine = new StubDataSource("BaiduKLine", 3, new CountDownLatch(1), true);
         DataSourceHealthService service =
-                new DataSourceHealthService(List.of(active, eastMoney, baiduKLine));
+                new DataSourceHealthService(List.of(active, eastMoney, baiduKLine, index));
 
         service.performHealthCheck();
 
@@ -170,6 +171,7 @@ class DataSourceHealthServiceTest {
         assertEquals(1, active.klineCalls.get());
         assertEquals(0, eastMoney.quoteCalls.get());
         assertEquals(0, eastMoney.klineCalls.get());
+        assertEquals(0, index.quoteCalls.get());
         assertEquals(0, baiduKLine.quoteCalls.get());
         assertEquals(0, baiduKLine.klineCalls.get());
         assertEquals(2, service.getHealthStatus("Sina").successCount());

@@ -48,7 +48,7 @@ public class DataSourceHealthService {
     private static final String HEALTH_CHECK_STOCK_CODE = "sh000001";
     private static final String HEALTH_CHECK_KLINE_STOCK_CODE = "sh600519";
     private static final Set<String> PASSIVE_HEALTH_CHECK_SOURCES =
-            Set.of("BaiduKLine", "EastMoney");
+            Set.of("BaiduKLine", "EastMoney", "EastMoneyIndex");
     private static final int HEALTH_CHECK_KLINE_DAYS = 5;
     private static final int HEALTH_CHECK_TIMEOUT_SECONDS = 5;
     private static final int FAILURE_THRESHOLD = 3;

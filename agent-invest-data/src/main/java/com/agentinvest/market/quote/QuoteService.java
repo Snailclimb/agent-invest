@@ -58,7 +58,7 @@ public class QuoteService {
 
     private static final String CACHE_KEY_QUOTE = "market:quote:";
     private static final String CACHE_KEY_QUOTE_STALE = "market:quote:stale:";
-    private static final String PREFERRED_INDEX_QUOTE_SOURCE = "EastMoneyIndex";
+    private static final long INDEX_TIMEOUT_SECONDS = 1;
     public static final int MAX_CODES_PER_REQUEST = 200;
     private static final int UPSTREAM_BATCH_SIZE = 50;
     private static final long QUOTE_CACHE_TTL_SECONDS = 10;
@@ -333,10 +333,14 @@ public class QuoteService {
         Map<String, StockQuote> quotesByCode = new LinkedHashMap<>();
         List<String> remainingCodes = new ArrayList<>(stockCodes);
         for (MarketDataSource source : availableSources) {
-            if (remainingCodes.isEmpty()) {
+            if (remainingCodes.isEmpty() || Thread.currentThread().isInterrupted()) {
                 break;
             }
             if (!source.isAvailable()) {
+                continue;
+            }
+            if (source instanceof EastMoneyIndexQuoteDataSource
+                    && remainingCodes.stream().noneMatch(EastMoneyIndexQuoteDataSource::isIndexCode)) {
                 continue;
             }
             ProviderBudget budget = budgetFor(source.getName());
@@ -373,9 +377,15 @@ public class QuoteService {
                 () -> source.getRealTimeQuotes(List.copyOf(remainingCodes)));
         try {
             quoteExecutor.execute(request);
-            List<StockQuote> quotes = request.get(6, TimeUnit.SECONDS);
+            long timeout = source instanceof EastMoneyIndexQuoteDataSource ? INDEX_TIMEOUT_SECONDS : 6;
+            List<StockQuote> quotes = request.get(timeout, TimeUnit.SECONDS);
             long latency = System.currentTimeMillis() - start;
             if (quotes == null || quotes.isEmpty()) {
+                if (source instanceof EastMoneyIndexQuoteDataSource && !source.isAvailable()) {
+                    healthService.markQuoteFailure(source.getName(), "Index endpoint in cooldown");
+                    recordUpstream(provider, "failure", latency);
+                    return;
+                }
                 recordUpstream(provider, "empty", latency);
                 return;
             }
@@ -387,6 +397,9 @@ public class QuoteService {
             remainingCodes.removeIf(quotesByCode::containsKey);
         } catch (TimeoutException ex) {
             request.cancel(true);
+            if (source instanceof EastMoneyIndexQuoteDataSource index) {
+                index.startCooldown();
+            }
             recordSourceFailure(source, provider, remainingCodes.size(), ex);
         } catch (InterruptedException ex) {
             request.cancel(true);
@@ -523,7 +536,7 @@ public class QuoteService {
     private boolean shouldRefreshOffHoursStale(LocalDateTime marketNow, StockQuote staleQuote) {
         return isSameDayIntradayQuoteBeforePostClose(marketNow, staleQuote.getTime())
                 || isStaleFromPreviousTradingDay(marketNow, staleQuote)
-                || isLegacyIndexQuote(staleQuote);
+                || shouldRefreshIndexQuote(marketNow, staleQuote);
     }
 
     /**
@@ -551,12 +564,29 @@ public class QuoteService {
                 && quoteTime.toLocalTime().isBefore(MARKET_CLOSE_TIME);
     }
 
-    private boolean isLegacyIndexQuote(StockQuote quote) {
-        if (quote == null || PREFERRED_INDEX_QUOTE_SOURCE.equals(quote.getSource())) {
+    private boolean shouldRefreshIndexQuote(LocalDateTime marketNow, StockQuote quote) {
+        if (quote == null || EastMoneyIndexQuoteDataSource.SOURCE_NAME.equals(quote.getSource())) {
             return false;
         }
         String code = StockCodeNormalizer.normalizeStockCode(quote.getCode());
-        return code.matches("^sh000\\d{3}$") || code.matches("^sz399\\d{3}$");
+        if (!EastMoneyIndexQuoteDataSource.isIndexCode(code)) return false;
+        // Keep a complete Tencent close during an outage. Trading-day and post-close checks still take precedence.
+        boolean validTencentClose = "Tencent".equals(quote.getSource())
+                && quote.getTime() != null && !quote.getTime().toLocalTime().isBefore(MARKET_CLOSE_TIME)
+                && quote.getPrice() != null && quote.getPrice().signum() > 0
+                && quote.getPreClose() != null && quote.getPreClose().signum() > 0
+                && quote.getChangePercent() != null;
+        if (!validTencentClose || dataSources.stream().noneMatch(
+                source -> source instanceof EastMoneyIndexQuoteDataSource && !source.isAvailable())) {
+            return true;
+        }
+        // On holidays only reuse the most recent trading day's close, not an older cached close.
+        var quoteDate = quote.getTime().toLocalDate();
+        if (quoteDate.isAfter(marketNow.toLocalDate()) || !marketSessionService.isTradingDay(quoteDate)) return true;
+        for (var day = quoteDate.plusDays(1); day.isBefore(marketNow.toLocalDate()); day = day.plusDays(1)) {
+            if (marketSessionService.isTradingDay(day)) return true;
+        }
+        return false;
     }
 
     private List<Object> safeRedisMultiGet(List<String> keys) {
