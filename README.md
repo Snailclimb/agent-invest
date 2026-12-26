@@ -105,7 +105,7 @@ git config core.hooksPath .githooks
 ```bash
 # 在 AgentInvest 根目录执行；.ci-deps 已被忽略
 git clone https://github.com/xiaojin99/a-stock-crawler.git .ci-deps/a-stock-crawler
-git -C .ci-deps/a-stock-crawler checkout 561768fe07273c6d55e5de9187143fe5127f0cca
+git -C .ci-deps/a-stock-crawler checkout 8afa63a496084cbc779c26fb50ad0e9556e67cf0
 ./mvnw -f .ci-deps/a-stock-crawler/pom.xml -pl stock-crawler -am install -DskipTests
 ```
 
