@@ -128,7 +128,11 @@ public class AnalysisReviewService {
         if (verificationStatus == null || verificationStatus.isBlank()) {
             return;
         }
-        String normalizedStatus = verificationStatus.trim().toUpperCase();
+        String normalizedStatus = verificationStatus.trim().toUpperCase(java.util.Locale.ROOT);
+        // 与复盘统计的 hasExplicitStance 保持一致，在 LIMIT 前排除无效观点。
+        wrapper.eq(AnalysisVerdictEntity::getExtractionStatus, VerdictExtractionResult.STATUS_SUCCESS)
+                .apply("UPPER(stance) IN ({0}, {1}, {2})", VerdictContract.STANCE_BULLISH,
+                        VerdictContract.STANCE_BEARISH, VerdictContract.STANCE_NEUTRAL);
         if ("PENDING".equals(normalizedStatus)) {
             wrapper.apply("""
                     (NOT EXISTS (
@@ -142,8 +146,7 @@ public class AnalysisReviewService {
                     """, normalizedStatus);
             return;
         }
-        wrapper.eq(AnalysisVerdictEntity::getExtractionStatus, VerdictExtractionResult.STATUS_SUCCESS)
-                .apply("""
+        wrapper.apply("""
                 EXISTS (
                     SELECT 1 FROM analysis_verification verification
                     WHERE verification.verdict_id = analysis_verdict.id

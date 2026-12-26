@@ -1,5 +1,7 @@
 package com.agentinvest.analysis.verification;
 
+import com.agentinvest.analysis.mapper.AnalysisSessionMapper;
+import com.agentinvest.strategy.StrategyService;
 import com.agentinvest.analysis.verification.entity.AnalysisVerificationEntity;
 import com.agentinvest.analysis.verification.mapper.AnalysisVerificationMapper;
 import com.agentinvest.market.MarketDataService;
@@ -18,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -90,6 +93,35 @@ class AnalysisVerificationPostgresIntegrationTest {
                     detail JSONB, error_message TEXT, created_at TIMESTAMP, updated_at TIMESTAMP, version BIGINT NOT NULL DEFAULT 0
                 )
                 """);
+    }
+
+    @Test
+    void pendingReviewFiltersInvalidVerdictsBeforeLimitingHistory() {
+        jdbc.update("""
+                INSERT INTO analysis_verdict (id, session_id, user_id, stock_code, stance, extraction_status, created_at)
+                VALUES (1, 'queued', 7, 'sh600519', 'BULLISH', 'SUCCESS', '2026-01-01'),
+                       (2, 'legacy', 7, 'sh600519', 'neutral', 'SUCCESS', '2026-01-02'),
+                       (3, 'done', 7, 'sh600519', 'BEARISH', 'SUCCESS', '2026-01-03'),
+                       (4, 'failed', 7, 'sh600519', 'UNKNOWN', 'FAILED', '2026-01-04'),
+                       (5, 'inferred', 7, 'sh600519', 'NEUTRAL', 'PARTIAL', '2026-01-05'),
+                       (6, 'invalid', 7, 'sh600519', 'UNKNOWN', 'SUCCESS', '2026-01-06')
+                """);
+        jdbc.update("""
+                INSERT INTO analysis_verification (verdict_id, session_id, user_id, stock_code, status)
+                VALUES (1, 'queued', 7, 'sh600519', 'PENDING'),
+                       (3, 'done', 7, 'sh600519', 'VERIFIED'),
+                       (5, 'inferred', 7, 'sh600519', 'PENDING')
+                """);
+        var review = new AnalysisReviewService(verdictMapper, mapper, market,
+                mock(StrategyService.class), mock(AnalysisSessionMapper.class));
+        ReflectionTestUtils.setField(review, "maxRecords", 2);
+
+        var result = review.getReview(new AnalysisReviewService.AnalysisReviewQuery(
+                7L, "sh600519", null, null, null, null, "pending", 60));
+
+        assertThat(result.getEvents()).extracting(event -> event.getSessionId()).containsExactly("queued", "legacy");
+        assertThat(result.getSummary().getPendingCount()).isEqualTo(2);
+        assertThat(result.getDistributions().getStatus()).containsEntry("PENDING", 2);
     }
 
     @Test
