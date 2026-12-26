@@ -59,16 +59,10 @@ jobs:
         run: ./mvnw -B -ntp -f .ci-deps/a-stock-crawler/pom.xml -pl stock-crawler -am install -DskipTests
       - name: Run tests, Testcontainers and SpotBugs
         run: ./mvnw -B -ntp verify
-      - name: Save backend reports
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: backend-reports
-          path: |
-            agent-invest-*/target/surefire-reports/
-            agent-invest-*/target/spotbugsXml.xml
-          if-no-files-found: ignore
-          retention-days: 7
+      # Keep diagnostics independent of the account's Actions artifact quota.
+      - name: Summarize backend reports
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/ci_backend_summary.py >> "$GITHUB_STEP_SUMMARY"
 
   frontend:
     name: Frontend test and build
