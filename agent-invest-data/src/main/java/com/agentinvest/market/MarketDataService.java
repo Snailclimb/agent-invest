@@ -13,6 +13,7 @@ import com.stock.crawler.model.FinancialIndicator;
 import com.stock.crawler.model.FundFlowPoint;
 import com.stock.crawler.model.KLineData;
 import com.stock.crawler.model.MarketBreadthSnapshot;
+import com.stock.crawler.model.MarketLimitPools;
 import com.stock.crawler.model.MarketNewsItem;
 import com.stock.crawler.model.ResearchReport;
 import com.stock.crawler.model.ShareholderConcentration;
@@ -28,6 +29,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
 
@@ -125,6 +127,10 @@ public class MarketDataService {
      */
     public DataResult<MarketBreadthSnapshot> getMarketBreadth() {
         return aStockDataClient.getMarketBreadth();
+    }
+
+    public DataResult<MarketLimitPools> getLimitPools(LocalDate tradeDate) {
+        return aStockDataClient.getLimitPools(tradeDate);
     }
 
     /**

@@ -11,6 +11,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class MarketSentimentProperties {
 
     private boolean enabled = true;
+    private boolean limitPoolsEnabled = true;
+    private int limitPoolMaxAgeMinutes = 8;
     private long cacheTtlDays = 30;
     private long closedSnapshotRetentionDays = 30;
     private long staleAfterMinutes = 10;

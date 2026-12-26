@@ -133,6 +133,9 @@ app:
     unknown-log-interval-minutes: 30
   market-sentiment:
     enabled: true
+    # 独立提前采样。关闭后只使用原有分布估算，不请求封板池。
+    limit-pools-enabled: true
+    limit-pool-max-age-minutes: 8
     cache-ttl-days: 30
     closed-snapshot-retention-days: 30
     stale-after-minutes: 10

@@ -9,6 +9,7 @@ import com.agentinvest.form.market.NewsAnalyzeForm;
 import com.agentinvest.market.MarketDataService;
 import com.agentinvest.market.util.StockCodeNormalizer;
 import com.agentinvest.vo.market.KLineResultVO;
+import com.agentinvest.vo.market.MarketLimitPoolsVO;
 import com.agentinvest.market.MarketNewsService;
 import com.agentinvest.market.sentiment.MarketSentimentCacheService;
 import com.agentinvest.market.sentiment.MarketSentimentSnapshot;
@@ -159,6 +160,11 @@ public class MarketController {
     /**
      * 获取最新市场情绪快照。
      */
+    @GetMapping("/sentiment/limit-pools")
+    public Result<MarketLimitPoolsVO> getLimitPools() {
+        return Result.success(MarketLimitPoolsVO.from(marketSentimentCacheService.getLimitPools()));
+    }
+
     @GetMapping("/sentiment")
     public Result<MarketSentimentSnapshot> getMarketSentiment() {
         return Result.success(marketSentimentCacheService.getLatest());

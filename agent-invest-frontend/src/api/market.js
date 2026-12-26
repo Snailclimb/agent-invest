@@ -10,6 +10,7 @@ export const marketApi = {
   search: (keyword) => api.get('/market/search', { params: { keyword } }),
   getStatus: () => api.get('/market/status'),
   getSentiment: () => api.get('/market/sentiment'),
+  getLimitPools: () => api.get('/market/sentiment/limit-pools'),
   getNewsBoards: (limit = 12) => api.get('/market/news/boards', { params: { limit } }),
   getNewsOverview: (limit = 4) => api.get('/market/news/overview', { params: { limit } }),
   analyzeNews: (title, content = '') => api.post('/market/news/analyze', { title, content }),

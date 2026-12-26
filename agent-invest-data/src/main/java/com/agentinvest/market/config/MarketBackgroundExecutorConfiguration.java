@@ -21,6 +21,11 @@ public class MarketBackgroundExecutorConfiguration {
         return newExecutor("market-sentiment-", 1);
     }
 
+    @Bean(name = "marketLimitPoolExecutor")
+    public Executor marketLimitPoolExecutor() {
+        return newExecutor("market-limit-pools-", 1);
+    }
+
     @Bean(name = "marketHealthExecutor")
     public Executor marketHealthExecutor() {
         return newExecutor("market-health-", 1);

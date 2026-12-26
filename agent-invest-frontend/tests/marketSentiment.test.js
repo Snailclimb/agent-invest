@@ -3,7 +3,8 @@ import test from 'node:test'
 
 import {
   MARKET_SENTIMENT_CALCULATION_HINT,
-  formatMarketSentiment
+  formatMarketSentiment,
+  matchesLimitPools
 } from '../src/utils/marketSentiment.js'
 
 test('explains that the score comes from market breadth rather than news sentiment', () => {
@@ -117,4 +118,21 @@ test('maps internal source ids to readable display names and keeps the raw value
   })
   assert.equal(view.sourceText, '市场广度 · 东方财富涨跌分布')
   assert.equal(view.sourceRaw, 'market-breadth:eastmoney-distribution')
+})
+
+test('shows the pool sample time in Shanghai and only opens matching details', () => {
+  const sample = { tradeDate: '2026-12-25', sampledAt: '2026-12-25T07:04:02Z' }
+  const limits = { ...sample, source: 'eastmoney-limit-pools', estimated: false, up: 0, down: 1 }
+  const details = { ...sample, up: [], down: [{ code: 'sh600519' }] }
+  const view = formatMarketSentiment({ status: 'CLOSED', score: 42, limits })
+  assert.match(view.limits.time, /15:04/)
+  assert.equal(matchesLimitPools(view.limits, details), true)
+  assert.equal(matchesLimitPools(view.limits, { ...details, down: [] }), false)
+  assert.equal(matchesLimitPools(view.limits, { ...details, sampledAt: '2026-12-25T07:04:04Z' }), false)
+  assert.equal(matchesLimitPools(view.limits, { ...details, tradeDate: '2026-12-24' }), false)
+  const estimate = { ...limits, estimated: true, source: 'eastmoney-distribution' }
+  assert.match(formatMarketSentiment({ limits: estimate }).limits.label, /估算/)
+  assert.equal(matchesLimitPools(estimate, details), false)
+  assert.equal(formatMarketSentiment({}).limits, null)
+  assert.equal(formatMarketSentiment({ limits: { ...limits, down: null } }).limits, null)
 })

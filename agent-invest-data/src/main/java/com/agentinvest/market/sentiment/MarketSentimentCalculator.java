@@ -25,12 +25,16 @@ public class MarketSentimentCalculator {
     }
 
     public MarketSentimentSnapshot calculate(MarketBreadthSnapshot breadth, Instant calculatedAt) {
+        return calculate(breadth, calculatedAt, MarketLimitCounts.estimate(breadth, calculatedAt));
+    }
+
+    MarketSentimentSnapshot calculate(MarketBreadthSnapshot breadth, Instant calculatedAt, MarketLimitCounts limits) {
         int activeCount = breadth.getActiveCount();
         int totalCount = activeCount + breadth.getSuspendedCount();
         double breadthComponent = ratio(breadth.getRiseCount() - breadth.getFallCount(), activeCount);
         double limitComponent = ratio(
-                breadth.getLimitUpCount() - breadth.getLimitDownCount(),
-                breadth.getLimitUpCount() + breadth.getLimitDownCount() + properties.getLimitSmoothing());
+                limits.up() - limits.down(),
+                limits.up() + limits.down() + properties.getLimitSmoothing());
         double extremeComponent = ratio(
                 breadth.getStrongUpCount() - breadth.getStrongDownCount(),
                 breadth.getStrongUpCount() + breadth.getStrongDownCount() + properties.getExtremeSmoothing());
@@ -69,7 +73,7 @@ public class MarketSentimentCalculator {
                         limitComponent,
                         averageChangeComponent,
                         extremeComponent,
-                        null));
+                        null), limits);
     }
 
     private boolean isWarmingUp(Instant calculatedAt, double activeRatio) {

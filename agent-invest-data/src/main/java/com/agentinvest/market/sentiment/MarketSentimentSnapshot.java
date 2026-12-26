@@ -17,12 +17,18 @@ public record MarketSentimentSnapshot(
         Instant asOf,
         String source,
         String message,
-        MarketSentimentComponents components
+        MarketSentimentComponents components,
+        MarketLimitCounts limits
 ) implements Serializable {
+
+    public MarketSentimentSnapshot(MarketSentimentStatus status, Integer score, String label,
+            double confidence, Instant asOf, String source, String message, MarketSentimentComponents components) {
+        this(status, score, label, confidence, asOf, source, message, components, null);
+    }
 
     public MarketSentimentSnapshot withStatus(MarketSentimentStatus updatedStatus, String updatedMessage) {
         return new MarketSentimentSnapshot(
-                updatedStatus, score, label, confidence, asOf, source, updatedMessage, components);
+                updatedStatus, score, label, confidence, asOf, source, updatedMessage, components, limits);
     }
 
     public static MarketSentimentSnapshot unavailable(Instant asOf, String message) {

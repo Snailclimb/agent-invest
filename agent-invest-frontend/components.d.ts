@@ -68,6 +68,7 @@ declare module 'vue' {
     IndexKLineDialog: typeof import('./src/components/IndexKLineDialog.vue')['default']
     KLineChartPanel: typeof import('./src/components/KLineChartPanel.vue')['default']
     ListEmpty: typeof import('./src/components/ListEmpty.vue')['default']
+    MarketLimitDetails: typeof import('./src/components/MarketLimitDetails.vue')['default']
     MarketSentimentCard: typeof import('./src/components/MarketSentimentCard.vue')['default']
     PageHeader: typeof import('./src/components/PageHeader.vue')['default']
     PalettePicker: typeof import('./src/components/PalettePicker.vue')['default']

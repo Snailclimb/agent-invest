@@ -12,6 +12,7 @@ import com.agentinvest.news.MarketNewsAnalysisService;
 import com.stock.crawler.model.ConceptBlock;
 import com.stock.crawler.model.ConceptBlockResult;
 import com.stock.crawler.model.DataResult;
+import com.stock.crawler.model.MarketLimitPools;
 import com.stock.crawler.model.MarketNewsItem;
 import com.stock.crawler.model.StockQuote;
 import org.junit.jupiter.api.Test;
@@ -81,6 +82,26 @@ class MarketControllerCapabilityTest {
                 .andExpect(jsonPath("$.data.coverage").value("PARTIAL"))
                 .andExpect(jsonPath("$.data.adjustment").value("UNKNOWN"))
                 .andExpect(jsonPath("$.data.volumeUnit").value("UNKNOWN"));
+    }
+
+    @Test
+    void limitPoolDetailsAreReadOnlyAndMayBeUnavailable() throws Exception {
+        var market = mock(MarketDataService.class);
+        var cache = mock(MarketSentimentCacheService.class);
+        var mvc = mockMvc(market, cache);
+        var entry = new MarketLimitPools.Entry("sh600519", "样本", BigDecimal.TEN, 2);
+        when(cache.getLimitPools()).thenReturn(new MarketLimitPools(java.time.LocalDate.parse("2026-12-25"),
+                Instant.parse("2026-12-25T07:04:02Z"), List.of(), List.of(entry))).thenReturn(null);
+        mvc.perform(get("/api/market/sentiment/limit-pools"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tradeDate").value("2026-12-25"))
+                .andExpect(jsonPath("$.data.sampledAt").value("2026-12-25T07:04:02Z"))
+                .andExpect(jsonPath("$.data.down[0].code").value("sh600519"))
+                .andExpect(jsonPath("$.data.down[0].sealedAmount").value(10))
+                .andExpect(jsonPath("$.data.down[0].consecutiveDays").value(2));
+        mvc.perform(get("/api/market/sentiment/limit-pools"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").doesNotExist());
+        org.mockito.Mockito.verifyNoInteractions(market);
     }
 
     @Test

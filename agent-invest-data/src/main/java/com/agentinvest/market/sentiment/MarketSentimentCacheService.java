@@ -8,6 +8,7 @@ import com.agentinvest.market.infrastructure.RedisTokenBucketService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stock.crawler.model.DataResult;
 import com.stock.crawler.model.MarketBreadthSnapshot;
+import com.stock.crawler.model.MarketLimitPools;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -59,6 +60,24 @@ public class MarketSentimentCacheService {
     private final AtomicReference<MarketSentimentSnapshot> latest = new AtomicReference<>();
     private final AtomicBoolean refreshInProgress = new AtomicBoolean(false);
     private Executor refreshExecutor = Runnable::run;
+    private MarketLimitPoolCache limitPoolCache;
+    private volatile MarketLimitPools selectedPools;
+
+    @Autowired
+    void setLimitPoolCache(MarketLimitPoolCache limitPoolCache) {
+        this.limitPoolCache = limitPoolCache;
+    }
+
+    /** 懒加载与当前评分匹配的名单，不允许读取操作触发上游刷新。 */
+    public MarketLimitPools getLimitPools() {
+        MarketLimitCounts counts = getLatest().limits();
+        if (counts == null || counts.estimated() || limitPoolCache == null || !properties.isLimitPoolsEnabled()) {
+            return null;
+        }
+        var pools = selectedPools;
+        if (pools != null && pools.sampledAt().equals(counts.sampledAt())) return pools;
+        return limitPoolCache.details(counts);
+    }
 
     @Autowired
     void setRefreshExecutor(@Qualifier("marketSentimentExecutor") Executor refreshExecutor) {
@@ -246,7 +265,24 @@ public class MarketSentimentCacheService {
             return;
         }
 
-        MarketSentimentSnapshot calculated = calculator.calculate(result.getData(), Instant.now(clock));
+        var breadth = result.getData();
+        Instant now = clock.instant();
+        var pools = limitPoolCache == null ? null : limitPoolCache.select(breadth, now);
+        MarketLimitCounts counts = pools == null ? MarketLimitCounts.estimate(breadth, now)
+                : MarketLimitCounts.fromPools(breadth, pools);
+        meterRegistry.counter("agentinvest.market.sentiment.limits", "source", counts.source()).increment();
+        if (pools != null) {
+            int upDelta = counts.up() - counts.distributionUp();
+            int downDelta = counts.down() - counts.distributionDown();
+            meterRegistry.summary("agentinvest.market.sentiment.limit.difference", "side", "up").record(Math.abs(upDelta));
+            meterRegistry.summary("agentinvest.market.sentiment.limit.difference", "side", "down").record(Math.abs(downDelta));
+            if (upDelta != 0 || downDelta != 0) {
+                log.info("market_limit_difference date={} poolAt={} breadthAt={} poolUp={} poolDown={} distributionUp={} distributionDown={}",
+                        counts.tradeDate(), counts.sampledAt(), breadth.getAsOf(), counts.up(), counts.down(),
+                        counts.distributionUp(), counts.distributionDown());
+            }
+        }
+        MarketSentimentSnapshot calculated = calculator.calculate(breadth, now, counts);
         MarketSentimentSnapshot snapshot = new MarketSentimentSnapshot(
                 calculated.status(),
                 calculated.score(),
@@ -255,7 +291,8 @@ public class MarketSentimentCacheService {
                 calculated.asOf(),
                 safeSource(result.getSource()),
                 null,
-                calculated.components());
+                calculated.components(), counts);
+        selectedPools = pools;
         latest.set(snapshot);
         writeRedis(snapshot);
         recordRefresh("success");
@@ -304,7 +341,7 @@ public class MarketSentimentCacheService {
             return false;
         }
         LocalTime time = instant.atZone(MarketSessionService.MARKET_ZONE).toLocalTime();
-        return !time.isBefore(LocalTime.of(9, 30)) && !time.isAfter(LocalTime.of(15, 5));
+        return !time.isBefore(LocalTime.of(9, 30)) && time.isBefore(SAMPLING_END_TIME.plusMinutes(1));
     }
 
     private boolean shouldBootstrapRefresh(MarketSentimentSnapshot snapshot, Instant now) {

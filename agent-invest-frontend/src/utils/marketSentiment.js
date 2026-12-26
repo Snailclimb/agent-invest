@@ -23,7 +23,7 @@ export const MARKET_SENTIMENT_CALCULATION_HINT = {
     '强势封板 25%：涨停与跌停数量的差异',
     '极端行情 25%：强势上涨与强势下跌家数的差异'
   ],
-  note: '得分越高代表当日整体偏强；收盘后展示最近交易日快照。'
+  note: '封板家数优先采用东方财富涨跌停池，按原名单统计，不额外过滤 ST。缺少有效名单时按涨跌分布估算。收盘后展示最近交易日快照。'
 }
 
 /* 数据源内部标识到展示名的映射；未识别的标识按可读格式回退，原始值保留在 title 提示中。 */
@@ -63,6 +63,7 @@ export function formatMarketSentiment(snapshot) {
     labelText: source.label || (hasScore ? '市场观察中' : '等待首个市场快照'),
     confidenceText: hasScore ? `${Math.round(clamp(source.confidence, 0, 1) * 100)}%` : '--',
     asOfText: formatTime(source.asOf),
+    limits: formatLimitCounts(source.limits),
     sourceText: formatSentimentSource(source.source) || '--',
     sourceRaw: String(source.source || ''),
     message: resolveMessage(source, hasScore),
@@ -74,6 +75,24 @@ export function formatMarketSentiment(snapshot) {
         value: Math.round(Number(source.components[key]) * 100)
       }))
   }
+}
+
+function formatLimitCounts(limits) {
+  if (!limits || ![limits.up, limits.down].every(n => Number.isInteger(n) && n >= 0)) return null
+  const precise = limits.source === 'eastmoney-limit-pools' && limits.estimated === false
+  const estimated = limits.source === 'eastmoney-distribution' && limits.estimated === true
+  if ((!precise && !estimated) || !limits.tradeDate || !limits.sampledAt) return null
+  return {
+    ...limits,
+    label: precise ? '东财封板池' : '东财涨跌分布估算',
+    time: formatTime(limits.sampledAt)
+  }
+}
+
+export function matchesLimitPools(limits, pools) {
+  return Boolean(limits && !limits.estimated && pools &&
+    pools.tradeDate === limits.tradeDate && pools.sampledAt === limits.sampledAt &&
+    ['up', 'down'].every(side => Array.isArray(pools[side]) && pools[side].length === limits[side]))
 }
 
 function resolveMessage(snapshot, hasScore) {
@@ -119,6 +138,7 @@ function formatTime(value) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '--'
   return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
     hour12: false,
     month: '2-digit',
     day: '2-digit',

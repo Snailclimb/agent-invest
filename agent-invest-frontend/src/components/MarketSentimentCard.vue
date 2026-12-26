@@ -63,11 +63,21 @@
       <span class="sentiment-empty-title">情绪快照暂未生成</span>
       <span class="sentiment-empty-desc">交易日开盘后采集市场广度并生成首个快照</span>
     </div>
+    <div v-if="!view.unavailable && view.limits" class="limit-summary">
+      <strong class="up">涨停 {{ view.limits.up }}</strong>
+      <strong class="down">跌停 {{ view.limits.down }}</strong>
+      <span>{{ view.limits.label }} · {{ view.limits.time }}</span>
+      <el-button v-if="!view.limits.estimated" link type="primary" size="small" @click="showDetails = true">
+        封板明细
+      </el-button>
+      <MarketLimitDetails v-if="showDetails" :key="view.limits.sampledAt" :limits="view.limits"
+                          @close="showDetails = false" />
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { Odometer, QuestionFilled } from '@element-plus/icons-vue'
 import {
   MARKET_SENTIMENT_CALCULATION_HINT,
@@ -82,6 +92,9 @@ const props = defineProps({
 defineEmits(['refresh'])
 
 const view = computed(() => formatMarketSentiment(props.snapshot))
+const MarketLimitDetails = defineAsyncComponent(() => import('./MarketLimitDetails.vue'))
+const showDetails = ref(false)
+watch(() => view.value.limits?.sampledAt, () => { showDetails.value = false })
 </script>
 
 <style scoped>
@@ -128,6 +141,20 @@ const view = computed(() => formatMarketSentiment(props.snapshot))
   font-size: 12px;
   line-height: 1.35;
 }
+
+.limit-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-secondary);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.limit-summary .up { color: var(--stock-up); }
+.limit-summary .down { color: var(--stock-down); }
+.limit-summary button { margin-left: auto; }
 
 .sentiment-body {
   gap: 16px;
