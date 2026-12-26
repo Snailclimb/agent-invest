@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.agent.infrastructure.persistence.mapper.LlmProviderConfigQueryMapper">
+
+    <resultMap id="ProviderConfigRowMap" type="com.agentinvest.agent.infrastructure.persistence.mapper.LlmProviderConfigQueryMapper$ProviderConfigRow">
+        <constructor>
+            <arg column="providerId" javaType="java.lang.String"/>
+            <arg column="modelName" javaType="java.lang.String"/>
+            <arg column="apiKey" javaType="java.lang.String"/>
+            <arg column="baseUrl" javaType="java.lang.String"/>
+            <arg column="temperature" javaType="java.lang.Double"/>
+            <arg column="maxTokens" javaType="java.lang.Integer"/>
+        </constructor>
+    </resultMap>
+
+    <select id="selectActiveProviders" resultMap="ProviderConfigRowMap">
+        SELECT provider_id AS providerId,
+               model_name AS modelName,
+               api_key_encrypted AS apiKey,
+               base_url AS baseUrl,
+               temperature AS temperature,
+               max_tokens AS maxTokens
+        FROM llm_provider_config
+        WHERE is_active = true
+        ORDER BY sort_order ASC, id ASC
+    </select>
+</mapper>

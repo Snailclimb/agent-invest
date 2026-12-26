@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.monitor.mapper.WatchlistDailyReportMapper">
+    <!-- arg 顺序必须与 LatestView 构造器字段顺序一致。 -->
+    <resultMap id="latestView" type="com.agentinvest.monitor.mapper.WatchlistDailyReportMapper$LatestView">
+        <constructor>
+            <arg column="stock_code" javaType="java.lang.String"/>
+            <arg column="stance" javaType="java.lang.String"/>
+            <arg column="action" javaType="java.lang.String"/>
+            <arg column="verification_status" javaType="java.lang.String"/>
+            <arg column="return_pct" javaType="java.math.BigDecimal"/>
+        </constructor>
+    </resultMap>
+
+    <!-- VALUES 行集把范围限定在传入代码内，全部使用 #{} 绑定，不拼接用户值。
+         LATERAL 按 (user_id, stock_code) 走 V13 索引取最近一条；
+         验证结果需同时匹配 verdict_id、user_id、session_id，缺失时保留观点。调用方保证 codes 非空。 -->
+    <select id="selectLatestViews" resultMap="latestView">
+        SELECT latest.stock_code,
+               latest.stance,
+               latest.action,
+               verification.status AS verification_status,
+               verification.return_pct
+        FROM (
+            VALUES
+            <foreach collection="codes" item="code" separator=",">
+                (#{code})
+            </foreach>
+        ) AS requested(code)
+        CROSS JOIN LATERAL (
+            SELECT verdict.id, verdict.session_id, verdict.stock_code, verdict.stance, verdict.action
+            FROM analysis_verdict verdict
+            WHERE verdict.user_id = #{userId}
+              AND verdict.stock_code = requested.code
+            ORDER BY verdict.created_at DESC, verdict.id DESC
+            LIMIT 1
+        ) latest
+        LEFT JOIN analysis_verification verification
+               ON verification.verdict_id = latest.id
+              AND verification.user_id = #{userId}
+              AND verification.session_id = latest.session_id
+    </select>
+</mapper>

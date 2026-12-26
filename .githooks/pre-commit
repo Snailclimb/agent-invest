@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Check the proposed Git index without printing credentials or changing files."""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+PRIVATE_FILE = re.compile(
+    r"^(?:\.env(?:\..+)?|\.envrc|\.netrc|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519)|"
+    r".+\.(?:p12|pfx|jks|key))$", re.I
+)
+KEY = (
+    r"[\w.-]*?(?:password|passwd|pwd|api[-_]?key|secret(?:[-_]?key)?|encryption[-_]?key|"
+    r"access[-_]?key(?:[-_]?id)?|(?<!per_)(?<!per-)token)"
+)
+ASSIGNMENT = re.compile(
+    rf"""(?<![\w.-])['"]?(?P<key>{KEY})['"]?\s*(?P<op>[:=])(?!=)\s*"""
+    r"""(?:(?P<quote>['"`])(?P<quoted>.*?)(?P=quote)|(?P<bare>[^\s'",;]+))""", re.I
+)
+DEFAULT = re.compile(rf"\$\{{{KEY}:(?![?+])-?([^}}]*)\}}", re.I)
+CONFIG = {".yml", ".yaml", ".properties", ".toml", ".ini", ".conf", ".json", ".xml"}
+SIGNATURES = {
+    "私钥": r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
+    "API Key 或访问令牌": (
+        r"(?<![\w-])(?:sk-[\w-]{16,}|tvly-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+        r"github_pat_[\w]{22,}|glpat-[\w-]{16,}|xox[baprs]-[\w-]{12,}|"
+        r"(?:AKIA|ASIA)[A-Z0-9]{16}|LTAI[\w]{16,}|AIza[\w-]{30,}|"
+        r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})"
+    ),
+    "认证头": r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{16,}",
+    "带口令的连接串": r"://[^\s/:@]*:[^\s/@$<>{}]+@",
+    "URL 中的凭据": r"(?i)[?&](?:api[_-]?key|access_token|token|password)=[\w.+/-]{8,}",
+    "Webhook": (
+        r"(?i)(?:open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/|"
+        r"qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?key=|"
+        r"oapi\.dingtalk\.com/robot/send\?access_token=|hooks\.slack\.com/services/)[\w/-]{12,}"
+    ),
+}
+SIGNATURES = {name: re.compile(pattern) for name, pattern in SIGNATURES.items()}
+
+
+def local_credentials():
+    # Compare in memory only. Never execute an env file or pass values to Git.
+    values = set()
+    for path in (Path(".env"), Path("agent-invest-frontend/.env.development.local")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            match = ASSIGNMENT.match(re.sub(r"^\s*(?:export\s+)?", "", line))
+            if match:
+                value = match["bare"] or match["quoted"]
+                if len(value) >= 8 and not value.startswith("${"):
+                    values.add(value)
+    return values
+
+
+def literal(value):
+    return (value and not value.startswith(("${", "$(", "<", "{{", "replace-with-", "your-"))
+            and not re.fullmatch(r"\$[A-Za-z_]\w*", value)
+            and value not in {"null", "********"})
+
+
+def reason(line, path, credentials):
+    if any(value in line for value in credentials):
+        return "与本机凭据相同"
+    for label, pattern in SIGNATURES.items():
+        if pattern.search(line):
+            return label
+    if any(literal(m[1]) for m in DEFAULT.finditer(line)):
+        return "凭据含明文默认值"
+    config = path.suffix.lower() in CONFIG or path.name.startswith(".env")
+    for match in ASSIGNMENT.finditer(line):
+        if not match["quote"]:
+            assignment = (
+                match["op"] == "=" and line[:match.start()].strip() in {"", "export"}
+                and (match["key"].isupper() or path.suffix.lower() in {".md", ".txt", ".sh"})
+            )
+            if not (config or assignment) or match["bare"].startswith("#"):
+                continue
+        value = match["bare"] or match["quoted"]
+        if value == "test-only" and "tests" in path.parts:
+            continue
+        if literal(value):
+            return "疑似硬编码凭据"
+    return None
+
+
+def findings():
+    # Treat copies and renames as additions, including renames to a private filename.
+    diff = ["git", "--literal-pathspecs", "diff", "--cached", "--no-renames",
+            "--no-ext-diff", "--no-textconv", "--no-color", "--diff-filter=AMT"]
+    names = subprocess.check_output(diff + ["--name-only", "-z"])
+    credentials = local_credentials()
+    for raw in names.split(b"\0"):
+        if not raw:
+            continue
+        path = Path(os.fsdecode(raw))
+        if PRIVATE_FILE.fullmatch(path.name) and not path.name.endswith((".example", ".sample", ".template")):
+            yield path, 0, "本地配置或密钥文件"
+            continue
+        patch = subprocess.check_output(diff + ["--unified=0", "--", str(path)])
+        number = None
+        for line in patch.decode("utf-8", errors="replace").split("\n"):
+            hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
+            if hunk:
+                number = int(hunk[1])
+            elif number is not None and line.startswith(("+", " ")):
+                if line.startswith("+"):
+                    label = reason(line[1:], path, credentials)
+                    if label:
+                        yield path, number, label
+                number += 1
+
+
+if __name__ == "__main__":
+    try:
+        blocked = False
+        for path, number, label in findings():
+            if not blocked:
+                print("提交已阻止，暂存区可能含敏感信息。", file=sys.stderr)
+            blocked = True
+            location = f"{str(path)!r}:{number}" if number else repr(str(path))
+            print(f"  {location}  {label}", file=sys.stderr)
+        if blocked:
+            sys.exit("请将凭据放入本地 .env，代码中引用环境变量，修改后重新暂存。")
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        sys.exit("无法完成敏感信息检查，提交已阻止。请检查 Git 暂存区和本地配置文件。")

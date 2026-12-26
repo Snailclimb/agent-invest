@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.alert.mapper.AlertEventMapper">
+    <select id="selectRecentByUserId" resultType="com.agentinvest.alert.entity.AlertEventEntity">
+        SELECT id,
+               rule_id,
+               user_id,
+               stock_code,
+               stock_name,
+               rule_type,
+               title,
+               message,
+               current_value,
+               threshold_value,
+               severity,
+               delivered,
+               delivered_at,
+               created_at
+        FROM alert_event
+        WHERE user_id = #{userId}
+        ORDER BY created_at DESC
+        LIMIT #{limit}
+    </select>
+
+    <delete id="deleteOwnedById">
+        DELETE FROM alert_event
+        WHERE id = #{eventId}
+          AND user_id = #{userId}
+    </delete>
+</mapper>

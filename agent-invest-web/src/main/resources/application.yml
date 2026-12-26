@@ -1,0 +1,334 @@
+server:
+  port: 8888
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name:agent-invest}
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+spring:
+  config:
+    import: optional:file:../.env[.properties],optional:file:.env[.properties]
+
+  application:
+    name: agent-invest
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:agentinvest}
+    username: ${DB_USER:agentinvest}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: 0
+      timeout: 5000ms
+
+  # Flyway 数据库迁移
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    encoding: UTF-8
+    # 已有数据库（flyway_schema_history 不存在但表已存在）时，将当前状态标记为 baseline
+    # 对全新数据库无副作用，建议始终开启以兼容存量环境
+    baseline-on-migrate: true
+    baseline-version: 1
+
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+  global-config:
+    db-config:
+      db-type: postgre_sql
+      id-type: auto
+
+# Sa-Token 配置
+sa-token:
+  token-name: Authorization
+  timeout: 86400
+  active-timeout: -1
+  is-concurrent: true
+  is-share: true
+  token-style: uuid
+  is-log: false
+
+# 资讯搜索默认使用 Bocha，策略也可指定 Tavily 或 DeepSeek Search。
+app:
+  bootstrap:
+    admin-password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
+  kline-execution:
+    fetch-budget: 10s
+    workers: 2
+    queue-capacity: 16
+    admission-retry:
+      enabled: ${APP_KLINE_ADMISSION_RETRY_ENABLED:true}
+      max-attempts: 2
+      max-total-wait: 2s
+      min-request-budget: 1s
+  monitor:
+    # Reads snapshots only; probes use application clients and never write business data.
+    enabled: ${APP_MONITOR_ENABLED:true}
+    window-minutes: ${APP_MONITOR_WINDOW_MINUTES:15}
+    minimum-samples: ${APP_MONITOR_MINIMUM_SAMPLES:20}
+    snapshot-requests-per-minute: ${APP_MONITOR_SNAPSHOT_REQUESTS_PER_MINUTE:60}
+    interval: ${APP_MONITOR_INTERVAL:30s}
+    deadline: ${APP_MONITOR_DEADLINE:40s}
+    ttl: ${APP_MONITOR_TTL:90s}
+    instance-id: ${APP_MONITOR_INSTANCE_ID:local}
+  market-access:
+    # 登录用户共享所有行情 HTTP 接口额度；首次请求起 60 秒窗口，Redis 故障拒绝。
+    requests-per-minute: ${APP_MARKET_ACCESS_REQUESTS_PER_MINUTE:240}
+  analysis:
+    # ticket 保持 30 秒；未建连的 CREATED 由单一清理入口在阈值后落 FAILED/START_TIMEOUT。
+    created-timeout-seconds: ${APP_ANALYSIS_CREATED_TIMEOUT_SECONDS:60}
+    session-cleanup-interval-ms: ${APP_ANALYSIS_SESSION_CLEANUP_INTERVAL_MS:60000}
+    session-cleanup-batch-size: ${APP_ANALYSIS_SESSION_CLEANUP_BATCH_SIZE:200}
+    session-retention-minutes: ${APP_ANALYSIS_SESSION_RETENTION_MINUTES:30}
+    # 股票分析和快讯 AI 解读共享用户次数；Redis 故障拒绝新请求。不是 token/金额预算。
+    rate-limit-per-minute: ${APP_ANALYSIS_RATE_LIMIT_PER_MINUTE:10}
+    daily-budget-max-calls: ${APP_ANALYSIS_DAILY_BUDGET_MAX_CALLS:200}
+    # 快讯单次逻辑调用总等待上限（包含重试退避），不是逐片段空闲超时。
+    news-timeout: ${APP_ANALYSIS_NEWS_TIMEOUT:180s}
+    # 单实例股票分析槽（覆盖终态和后处理），与快讯/Provider/用户次数额度独立。
+    # 保守默认值，非压测容量承诺；队列满或等待超时落 FAILED，不退已扣次数。
+    capacity:
+      max-concurrent: ${APP_ANALYSIS_MAX_CONCURRENT:2}
+      queue-capacity: ${APP_ANALYSIS_QUEUE_CAPACITY:4}
+      queue-timeout: ${APP_ANALYSIS_QUEUE_TIMEOUT:30s}
+    # 从开始编排计时，不包含排队、终态事务和完成后处理；SSE 时限须覆盖排队+预算+收尾。
+    budget:
+      timeout: ${APP_ANALYSIS_BUDGET_TIMEOUT:12m}
+      max-model-calls: ${APP_ANALYSIS_MAX_MODEL_CALLS:96}
+      max-tool-calls: ${APP_ANALYSIS_MAX_TOOL_CALLS:128}
+  web:
+    cors:
+      allowed-origins: ${APP_WEB_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000}
+  agent:
+    supplemental:
+      max-concurrency: 2
+      timeout: 8m
+  market-calendar:
+    enabled: true
+    cache-ttl-days: 400
+    refresh-cron: '0 40 8 * * *'
+    recovery-delay-ms: 300000
+    unknown-log-interval-minutes: 30
+  market-sentiment:
+    enabled: true
+    cache-ttl-days: 30
+    closed-snapshot-retention-days: 30
+    stale-after-minutes: 10
+    unavailable-after-minutes: 20
+    refresh-cron: '0 */5 9-15 * * MON-FRI'
+  research:
+    workbench:
+      quote-timeout: 8s
+      eastmoney-timeout: 18s
+      cninfo-timeout: 12s
+      request-timeout: 20s
+      max-inflight-duration: 2m
+      max-financial-periods: 12
+      max-ownership-periods: 12
+      max-event-items-per-type: 20
+  security:
+    encryption-key: ${APP_SECURITY_ENCRYPTION_KEY:}
+  sentiment:
+    prefetch-timeout: 90s
+    stream-max-length: 10000
+    stream-task-max-age: 30m
+    stream-metrics-interval-ms: 30000
+  news-search:
+    enabled: true
+    default-provider: ${NEWS_SEARCH_PROVIDER:BOCHA}
+    api-key: ${BOCHA_API_KEY:}
+    base-url: https://api.bocha.cn
+    deepseek-api-key: ${DEEPSEEK_SEARCH_API_KEY:}
+    tavily-api-key: ${TAVILY_API_KEY:}
+    tavily-base-url: https://api.tavily.com
+    tavily-search-depth: ${TAVILY_SEARCH_DEPTH:basic}
+    cache-ttl: 30m
+    default-limit: 10
+    max-limit: 20
+    request-timeout-seconds: 15
+  llm:
+    default-provider: deepseek
+    deepseek:
+      api-key: ${DEEPSEEK_API_KEY:}
+      base-url: https://api.deepseek.com
+      model: deepseek-v4-flash
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: https://api.openai.com
+      model: gpt-5.4-mini
+    glm:
+      api-key: ${GLM_API_KEY:}
+      base-url: https://open.bigmodel.cn/api/paas/v4
+      # 可通过环境变量 GLM_MODEL 覆盖；参见智谱开放平台「模型概览」
+      model: ${GLM_MODEL:glm-5.1}
+
+  # 通知配置（渠道开关和 Webhook 由用户在「全局设置→通知设置」中配置，持久化到数据库）
+  notification:
+    retry:
+      max-attempts: 3
+      backoff-delay: 1000
+      backoff-multiplier: 2.0
+    alert-recovery:
+      enabled: true
+      # 首次投递之外的最大持久化补偿次数；总投递次数最多为 1 + max-attempts
+      max-attempts: 3
+      initial-delay-ms: 60000
+      backoff-multiplier: 2.0
+      max-delay-ms: 900000
+      lease-duration-ms: 300000
+      batch-size: 50
+      scan-delay-ms: 60000
+
+# Resilience4j 配置
+resilience4j:
+  circuitbreaker:
+    configs:
+      # 关键 Agent 配置（研究员/投资经理）- 更严格的熔断策略
+      llm-critical:
+        failure-rate-threshold: 30
+        slow-call-rate-threshold: 50
+        slow-call-duration-threshold: 30s
+        wait-duration-in-open-state: 60s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        sliding-window-type: COUNT_BASED
+        minimum-number-of-calls: 5
+        record-exceptions:
+          - java.lang.RuntimeException
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
+      # 普通 Agent 配置 - 标准熔断策略
+      llm-normal:
+        failure-rate-threshold: 50
+        slow-call-rate-threshold: 80
+        slow-call-duration-threshold: 45s
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 5
+        sliding-window-size: 20
+        sliding-window-type: COUNT_BASED
+        minimum-number-of-calls: 10
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
+      # 默认配置（兼容旧代码）
+      llm-default:
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 5
+        sliding-window-size: 20
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
+    instances:
+      deepseek:
+        base-config: llm-normal
+      openai:
+        base-config: llm-normal
+      glm:
+        base-config: llm-normal
+      # 关键 Agent 专用实例
+      deepseek-critical:
+        base-config: llm-critical
+      openai-critical:
+        base-config: llm-critical
+      glm-critical:
+        base-config: llm-critical
+  retry:
+    configs:
+      llm-default:
+        max-attempts: 3
+        wait-duration: 2s
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        # SDK 将 HTTP/IO 错误包装成 RuntimeException；按状态码和已知 cause 判断，避免重试 4xx。
+        retry-exception-predicate: com.agentinvest.agent.infrastructure.llm.LlmRetryExceptionPredicate
+        ignore-exceptions:
+          - io.github.resilience4j.circuitbreaker.CallNotPermittedException
+      llm-critical:
+        max-attempts: 2
+        wait-duration: 1s
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 1.5
+        retry-exception-predicate: com.agentinvest.agent.infrastructure.llm.LlmRetryExceptionPredicate
+        ignore-exceptions:
+          - io.github.resilience4j.circuitbreaker.CallNotPermittedException
+    instances:
+      deepseek:
+        base-config: llm-default
+      openai:
+        base-config: llm-default
+      glm:
+        base-config: llm-default
+  bulkhead:
+    configs:
+      llm-default:
+        max-concurrent-calls: 20
+        max-wait-duration: 5s
+      llm-critical:
+        max-concurrent-calls: 10
+        max-wait-duration: 10s
+    instances:
+      deepseek:
+        base-config: llm-default
+      openai:
+        base-config: llm-default
+      glm:
+        base-config: llm-default
+  ratelimiter:
+    configs:
+      llm-default:
+        limit-for-period: 60
+        limit-refresh-period: 1m
+        timeout-duration: 10s
+    instances:
+      deepseek:
+        base-config: llm-default
+      openai:
+        base-config: llm-default
+      glm:
+        base-config: llm-default
+
+agentinvest:
+  agentscope:
+    state-store:
+      # redis: AgentScope 会话状态跨请求/跨节点恢复；memory: 本地开发临时回退
+      type: ${AGENT_SCOPE_STATE_STORE_TYPE:redis}
+      key-prefix: ${AGENT_SCOPE_STATE_STORE_KEY_PREFIX:agentinvest:agentscope:state:}
+  outbound-http:
+    enabled: ${OUTBOUND_HTTP_SECURITY_ENABLED:true}
+    allow-private-network: ${OUTBOUND_HTTP_ALLOW_PRIVATE_NETWORK:false}
+    allow-loopback: ${OUTBOUND_HTTP_ALLOW_LOOPBACK:false}
+    allow-link-local: ${OUTBOUND_HTTP_ALLOW_LINK_LOCAL:false}
+    allowed-hosts: ${OUTBOUND_HTTP_ALLOWED_HOSTS:}
+    allowed-host-suffixes: ${OUTBOUND_HTTP_ALLOWED_HOST_SUFFIXES:}
+  mcp:
+    allow-stdio: ${MCP_ALLOW_STDIO:false}
+    tool-list-ttl-seconds: ${MCP_TOOL_LIST_TTL_SECONDS:60}
+    client-ttl-seconds: ${MCP_CLIENT_TTL_SECONDS:600}
+
+logging:
+  level:
+    com.agentinvest: INFO
+    org.springframework.ai: INFO

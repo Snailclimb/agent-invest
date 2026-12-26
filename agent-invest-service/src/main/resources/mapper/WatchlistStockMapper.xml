@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.watchlist.mapper.WatchlistStockMapper">
+    <select id="selectAllByUserId" resultType="com.agentinvest.watchlist.entity.WatchlistStock">
+        SELECT watchlist_stock.id,
+               watchlist_stock.group_id,
+               watchlist_stock.stock_code,
+               watchlist_stock.stock_name,
+               watchlist_stock.notes,
+               watchlist_stock.cost_price,
+               watchlist_stock.volume,
+               watchlist_stock.alert_change_percent,
+               watchlist_stock.alert_price,
+               watchlist_stock.added_at
+        FROM watchlist_stock
+        INNER JOIN watchlist_group ON watchlist_group.id = watchlist_stock.group_id
+        WHERE watchlist_group.user_id = #{userId}
+        ORDER BY watchlist_group.sort_order ASC, watchlist_stock.added_at DESC
+    </select>
+</mapper>

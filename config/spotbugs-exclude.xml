@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FindBugsFilter>
+    <!--
+        Spring-managed collaborators are intentionally shared references.
+        Copying injected services, templates, registries, or configuration beans
+        would be incorrect and does not protect mutable DTO state.
+    -->
+    <Match>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+        <Or>
+            <Annotation name="org.springframework.stereotype.Component"/>
+            <Annotation name="org.springframework.stereotype.Service"/>
+            <Annotation name="org.springframework.stereotype.Repository"/>
+            <Annotation name="org.springframework.stereotype.Controller"/>
+            <Annotation name="org.springframework.context.annotation.Configuration"/>
+            <Annotation name="org.springframework.web.bind.annotation.RestController"/>
+            <Annotation name="org.springframework.web.bind.annotation.ControllerAdvice"/>
+            <Annotation name="org.springframework.web.bind.annotation.RestControllerAdvice"/>
+        </Or>
+    </Match>
+
+    <!-- Constructed by Spring configuration and reads its properties as immutable input. -->
+    <Match>
+        <Class name="com.agentinvest.market.sentiment.MarketSentimentCalculator"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+</FindBugsFilter>

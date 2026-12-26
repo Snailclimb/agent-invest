@@ -1,0 +1,52 @@
+services:
+  # PostgreSQL - 使用标准镜像，V1 阶段暂时不需要 pgvector
+  postgres:
+    image: postgres:16-alpine
+    container_name: agent-invest-postgres
+    environment:
+      POSTGRES_DB: agentinvest
+      POSTGRES_USER: agentinvest
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?请在 .env 中配置 DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/docker-entrypoint/01-extensions.sql:/docker-entrypoint-initdb.d/01-extensions.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentinvest -d agentinvest"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent-invest-network
+    # 跳过 pgvector 扩展的初始化错误
+    command: >
+      postgres
+      -c shared_preload_libraries=''
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: agent-invest-redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 中配置 REDIS_PASSWORD}
+    command: ["sh", "-c", 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent-invest-network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  agent-invest-network:
+    driver: bridge

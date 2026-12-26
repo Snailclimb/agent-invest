@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.skill.mapper.SessionSkillUsageAuditMapper">
+
+    <!-- 总体聚合统计 -->
+    <select id="selectOverallStats" resultType="map">
+        SELECT
+            COUNT(*)                                          AS assigned_count,
+            SUM(CASE WHEN a.injection_mode = 'DIRECT_PROMPT' THEN 1 ELSE 0 END) AS direct_prompt_count,
+            SUM(CASE WHEN a.injection_mode = 'SKILL_BOX' THEN 1 ELSE 0 END)      AS skill_box_count,
+            SUM(CASE WHEN a.load_requested THEN 1 ELSE 0 END)                    AS load_requested_count,
+            SUM(CASE WHEN a.load_succeeded THEN 1 ELSE 0 END)                    AS load_succeeded_count,
+            SUM(CASE WHEN a.referenced_in_output THEN 1 ELSE 0 END)              AS referenced_count
+        FROM session_skill_usage_audit a
+        JOIN analysis_session s ON a.session_id = s.id
+        WHERE a.skill_id IN
+            <foreach collection="skillIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+          AND s.user_id = #{userId}
+          AND a.created_at >= #{startTime}
+    </select>
+
+    <!-- 按角色聚合 -->
+    <select id="selectRoleStats" resultType="map">
+        SELECT
+            a.role_code                                        AS role_code,
+            COUNT(*)                                           AS assigned_count,
+            SUM(CASE WHEN a.referenced_in_output THEN 1 ELSE 0 END) AS referenced_count
+        FROM session_skill_usage_audit a
+        JOIN analysis_session s ON a.session_id = s.id
+        WHERE a.skill_id IN
+            <foreach collection="skillIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+          AND s.user_id = #{userId}
+          AND a.created_at >= #{startTime}
+        GROUP BY a.role_code
+        ORDER BY assigned_count DESC
+    </select>
+
+    <!-- 按缺失原因聚合 -->
+    <select id="selectMissingReasonStats" resultType="map">
+        SELECT
+            a.missing_reason                                   AS reason,
+            COUNT(*)                                           AS count
+        FROM session_skill_usage_audit a
+        JOIN analysis_session s ON a.session_id = s.id
+        WHERE a.skill_id IN
+            <foreach collection="skillIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+          AND s.user_id = #{userId}
+          AND a.created_at >= #{startTime}
+          AND a.missing_reason IS NOT NULL
+        GROUP BY a.missing_reason
+        ORDER BY count DESC
+    </select>
+
+    <!-- 最近审计记录 -->
+    <select id="selectRecentAudits" resultType="map">
+        SELECT
+            a.session_id            AS session_id,
+            a.role_code             AS role_code,
+            a.injection_mode        AS injection_mode,
+            a.referenced_in_output  AS referenced_in_output,
+            a.applied_steps         AS applied_steps,
+            a.missing_reason        AS missing_reason,
+            a.created_at            AS created_at
+        FROM session_skill_usage_audit a
+        JOIN analysis_session s ON a.session_id = s.id
+        WHERE a.skill_id IN
+            <foreach collection="skillIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+          AND s.user_id = #{userId}
+          AND a.created_at >= #{startTime}
+        ORDER BY a.created_at DESC
+        LIMIT 20
+    </select>
+
+    <!-- 从快照统计分配次数（覆盖审计功能上线前的历史会话） -->
+    <select id="selectSnapshotAssignedCount" resultType="int">
+        SELECT COUNT(*)
+        FROM session_skill_snapshot snap
+        JOIN analysis_session s ON snap.session_id = s.id
+        WHERE snap.skill_id IN
+            <foreach collection="skillIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+          AND s.user_id = #{userId}
+          AND s.created_at >= #{startTime}
+    </select>
+
+</mapper>

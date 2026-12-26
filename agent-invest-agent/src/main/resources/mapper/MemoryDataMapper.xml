@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.agent.infrastructure.persistence.mapper.MemoryDataMapper">
+
+    <!-- 写入与所有召回入口共用准入条件，旧数据没有核验信息时默认排除。 -->
+    <sql id="eligibleDecisionSource">
+        v.extraction_status = 'SUCCESS'
+        AND v.data_snapshot -&gt; 'qualityCheck' -&gt;&gt; 'status' = 'MATCHED'
+        AND s.session_status = 'COMPLETED'
+        AND s.user_id = v.user_id AND s.stock_code = v.stock_code
+    </sql>
+
+    <select id="isEligibleDecisionSource" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM analysis_verdict v
+            JOIN analysis_session s ON s.id = v.session_id
+            WHERE v.session_id = #{sessionId} AND v.user_id = #{userId} AND v.stock_code = #{stockCode}
+              AND <include refid="eligibleDecisionSource"/>
+        )
+    </select>
+
+    <sql id="eligibleMemorySource">
+        FROM key_facts k
+        JOIN analysis_verdict v ON v.session_id = k.source_session
+            AND v.user_id = k.user_id AND v.stock_code = k.stock_code
+        JOIN analysis_session s ON s.id = v.session_id
+        WHERE k.user_id = #{userId} AND k.stock_code = #{stockCode}
+          AND k.type = 'DECISION' AND k.source_agent = 'PORTFOLIO_MANAGER'
+          AND <include refid="eligibleDecisionSource"/>
+    </sql>
+
+    <sql id="opinionWithProvenance">
+        concat('[观点；会话=', v.session_id, '；分析时间=', to_char(s.created_at, 'YYYY-MM-DD HH24:MI:SS'),
+               '；核验=MATCHED；核对字段=', COALESCE((
+                   SELECT CASE WHEN length(fields) &gt; 24 THEN left(fields, 24) || '…' ELSE fields END
+                   FROM (
+                       SELECT string_agg(item -&gt;&gt; 'field', ', ' ORDER BY item -&gt;&gt; 'field') AS fields
+                       FROM jsonb_array_elements(CASE
+                           WHEN jsonb_typeof(v.data_snapshot -&gt; 'qualityCheck' -&gt; 'checks') = 'array'
+                           THEN v.data_snapshot -&gt; 'qualityCheck' -&gt; 'checks' ELSE '[]'::jsonb END) item
+                       WHERE item -&gt;&gt; 'status' = 'MATCH'
+                   ) checked_fields
+               ), '未记录'), '] ', k.content)
+    </sql>
+
+    <select id="recallKeyFacts" resultType="java.lang.String">
+        SELECT <include refid="opinionWithProvenance"/>
+        <include refid="eligibleMemorySource"/>
+          AND (#{query} = '' OR #{query} &lt;% k.content)
+        ORDER BY word_similarity(#{query}, k.content) DESC, k.created_at DESC, k.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="recallSemanticKeyFacts" resultType="java.lang.String">
+        SELECT <include refid="opinionWithProvenance"/>
+        <include refid="eligibleMemorySource"/>
+          AND k.embedding IS NOT NULL
+        ORDER BY k.embedding &lt;=&gt; CAST(#{embeddingLiteral} AS vector), k.created_at DESC, k.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 不注入无来源的 memory.summary；每次按当前准入结果重建最近观点摘录。 -->
+    <select id="loadSummary" resultType="java.lang.String">
+        SELECT <include refid="opinionWithProvenance"/>
+        <include refid="eligibleMemorySource"/>
+        ORDER BY k.created_at DESC, k.id DESC
+        LIMIT 1
+    </select>
+
+    <insert id="insertRecentRound">
+        INSERT INTO recent_rounds(user_id, stock_code, round_number, session_id, agent_role, core_thesis, full_output, created_at)
+        VALUES (#{userId}, #{stockCode}, #{roundNumber}, #{sessionId}, #{agentRole}, #{coreThesis}, #{fullOutput}, #{createdAt})
+    </insert>
+
+    <delete id="cleanupRecentRounds">
+        DELETE FROM recent_rounds AS rr
+        WHERE rr.user_id = #{userId}
+          AND rr.stock_code = #{stockCode}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM (
+                SELECT session_id
+                FROM recent_rounds
+                WHERE user_id = #{userId}
+                  AND stock_code = #{stockCode}
+                  AND session_id IS NOT NULL
+                GROUP BY session_id
+                ORDER BY MAX(created_at) DESC
+                LIMIT #{keep}
+            ) AS kept_sessions
+            WHERE kept_sessions.session_id = rr.session_id
+          )
+    </delete>
+
+    <insert id="insertKeyFactWithEmbedding">
+        INSERT INTO key_facts(user_id, stock_code, content, type, source_agent, source_session, importance_score, embedding, created_at)
+        VALUES (#{userId}, #{stockCode}, #{content}, #{type}, #{sourceAgent}, #{sourceSession}, #{importanceScore},
+                CAST(#{embeddingLiteral} AS vector), #{createdAt})
+    </insert>
+
+    <insert id="insertKeyFact">
+        INSERT INTO key_facts(user_id, stock_code, content, type, source_agent, source_session, importance_score, created_at)
+        VALUES (#{userId}, #{stockCode}, #{content}, #{type}, #{sourceAgent}, #{sourceSession}, #{importanceScore}, #{createdAt})
+    </insert>
+
+    <delete id="cleanupKeyFacts">
+        DELETE FROM key_facts
+        WHERE user_id = #{userId}
+          AND stock_code = #{stockCode}
+          AND id NOT IN (
+            SELECT id
+            FROM key_facts
+            WHERE user_id = #{userId}
+              AND stock_code = #{stockCode}
+            ORDER BY created_at DESC
+            LIMIT #{keep}
+        )
+    </delete>
+
+    <select id="countKeyFacts" resultType="java.lang.Integer">
+        SELECT COUNT(1)
+        FROM key_facts
+        WHERE user_id = #{userId}
+          AND stock_code = #{stockCode}
+    </select>
+
+    <select id="countRecentRounds" resultType="java.lang.Integer">
+        SELECT COUNT(DISTINCT session_id)
+        FROM recent_rounds
+        WHERE user_id = #{userId}
+          AND stock_code = #{stockCode}
+    </select>
+
+    <insert id="upsertMemory">
+        INSERT INTO memory(user_id, stock_code, summary, key_facts_count, rounds_count, updated_at)
+        VALUES (#{userId}, #{stockCode}, #{summary}, #{keyFactsCount}, #{roundsCount}, #{updatedAt})
+        ON CONFLICT (user_id, stock_code)
+        DO UPDATE SET summary = EXCLUDED.summary,
+                      key_facts_count = EXCLUDED.key_facts_count,
+                      rounds_count = EXCLUDED.rounds_count,
+                      updated_at = EXCLUDED.updated_at
+    </insert>
+
+    <select id="countEmbeddingColumn" resultType="java.lang.Integer">
+        SELECT COUNT(1)
+        FROM information_schema.columns
+        WHERE table_name = 'key_facts'
+          AND column_name = 'embedding'
+    </select>
+</mapper>

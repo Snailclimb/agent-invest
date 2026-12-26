@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.market.mapper.StockBasicQueryMapper">
+
+    <resultMap id="StockBasicRowMap" type="com.agentinvest.market.MarketDataService$StockBasicRow">
+        <result property="tsCode" column="tsCode"/>
+        <result property="symbol" column="symbol"/>
+        <result property="name" column="name"/>
+        <result property="exchange" column="exchange"/>
+    </resultMap>
+
+    <select id="searchStocks" resultMap="StockBasicRowMap">
+        SELECT ts_code AS tsCode, symbol, name, exchange
+        FROM stock_basic
+        WHERE name ILIKE #{likeKeyword}
+           OR symbol ILIKE #{likeKeyword}
+           OR ts_code ILIKE #{likeKeyword}
+        ORDER BY
+            CASE
+                WHEN symbol = #{normalizedKeyword} THEN 1
+                WHEN ts_code ILIKE #{tsCodePrefix} THEN 2
+                WHEN name ILIKE #{likeKeyword} THEN 3
+                ELSE 4
+            END,
+            updated_at DESC
+        LIMIT 20
+    </select>
+</mapper>

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.analysis.mapper.AnalysisSessionMapper">
+    <resultMap id="analysisEvidenceSessionMap"
+               type="com.agentinvest.analysis.entity.AnalysisSessionEntity">
+        <id column="id" property="id" />
+        <result column="user_id" property="userId" />
+        <result column="tool_evidence" property="toolEvidence" jdbcType="OTHER"
+                typeHandler="com.agentinvest.analysis.mybatis.JsonbTypeHandler" />
+    </resultMap>
+
+    <select id="selectRecentSummaries"
+            resultType="com.agentinvest.analysis.vo.AnalysisSessionSummaryVO">
+        SELECT id,
+               stock_code,
+               stock_name,
+               user_query,
+               session_status,
+               created_at
+        FROM analysis_session
+        WHERE user_id = #{userId}
+        ORDER BY created_at DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectEvidenceSession" resultMap="analysisEvidenceSessionMap">
+        SELECT id, user_id, tool_evidence
+        FROM analysis_session
+        WHERE id = #{sessionId}
+          AND user_id = #{userId}
+        LIMIT 1
+    </select>
+    <!-- 一条语句内锁定、过期并返回 ID；多个实例可并发清理，启动领取不能覆盖终态。 -->
+    <select id="expireCreatedSessions" resultType="string" affectData="true" flushCache="true">
+        WITH expired AS (
+            SELECT id FROM analysis_session
+            WHERE session_status = 'CREATED' AND created_at &lt;= #{cutoff}
+            ORDER BY created_at, id
+            LIMIT #{limit}
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE analysis_session s
+        SET session_status = 'FAILED', completed_at = #{completedAt},
+            outputs = COALESCE(s.outputs, '{}'::jsonb)
+                || jsonb_build_object('failureCode', 'START_TIMEOUT',
+                                      'errorMessage', '未在有效期内建立连接')
+        FROM expired
+        WHERE s.id = expired.id AND s.session_status = 'CREATED'
+        RETURNING s.id
+    </select>
+    <select id="expireRunningSessions" resultType="string" affectData="true" flushCache="true">
+        WITH expired AS (
+            SELECT id FROM analysis_session
+            WHERE session_status = 'RUNNING' AND COALESCE(started_at, created_at) &lt;= #{cutoff}
+            ORDER BY created_at, id
+            LIMIT #{limit}
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE analysis_session s
+        SET session_status = 'FAILED', completed_at = #{completedAt},
+            outputs = COALESCE(s.outputs, '{}'::jsonb)
+                || jsonb_build_object('failureCode', 'EXECUTION_ABANDONED',
+                                      'errorMessage', '分析执行异常中断或超过回收期限，请重新发起')
+        FROM expired
+        WHERE s.id = expired.id AND s.session_status = 'RUNNING'
+        RETURNING s.id
+    </select>
+</mapper>

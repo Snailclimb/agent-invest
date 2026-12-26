@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentinvest.analysis.verification.mapper.AnalysisVerificationMapper">
+    <!-- 所有验证结果分支共用 CAS；0 行表示快照已过期，调用方不能无条件重试。 -->
+    <update id="updateResultIfCurrent">
+        UPDATE analysis_verification
+        SET status = #{result.status}, version = version + 1,
+            verify_at = #{result.verifyAt}, verified_at = #{result.verifiedAt},
+            close_price = #{result.closePrice}, max_price = #{result.maxPrice}, min_price = #{result.minPrice},
+            return_pct = #{result.returnPct}, benchmark_return_pct = #{result.benchmarkReturnPct},
+            excess_return_pct = #{result.excessReturnPct}, direction_hit = #{result.directionHit},
+            target_hit = #{result.targetHit}, stop_loss_hit = #{result.stopLossHit}, score = #{result.score},
+            detail = #{result.detail,jdbcType=OTHER,typeHandler=com.agentinvest.analysis.mybatis.JsonbTypeHandler},
+            error_message = #{result.errorMessage}, updated_at = #{result.updatedAt}
+        WHERE id = #{result.id} AND status = #{expectedStatus} AND version = #{expectedVersion}
+    </update>
+</mapper>

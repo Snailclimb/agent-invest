@@ -1,0 +1,4 @@
+logging:
+  level:
+    com.agentinvest: DEBUG
+    org.springframework.ai: DEBUG

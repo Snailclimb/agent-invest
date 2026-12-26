@@ -1,0 +1,121 @@
+# ==================== 环境配置 ====================
+.env
+.env.local
+.env.*.local
+
+# ==================== IDE ====================
+# IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Eclipse
+.classpath
+.project
+.settings/
+bin/
+
+# VS Code
+.vscode/
+
+# ==================== Java/Maven ====================
+# Compiled class files
+*.class
+target/
+*/target/
+
+# Log files
+*.log
+logs/
+
+# Package files
+*.jar
+*.war
+*.nar
+*.ear
+*.zip
+*.tar.gz
+*.rar
+
+# Maven
+.m2/
+flattened-pom.xml
+
+# ==================== 前端 ====================
+# Dependencies
+/agent-invest-frontend/package-lock.json
+node_modules/
+*/node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+*/dist/
+build/
+
+# Cache
+.cache/
+*.tsbuildinfo
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ==================== 系统文件 ====================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Linux
+*~
+
+# ==================== 其他 ====================
+# Backup files
+*.bak
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.tmp
+*.temp
+tmp/
+temp/
+
+# Agent skills and local agent state
+.claude/*
+.agents/*
+!.agents/skills/
+!.agents/skills/**
+/.qoder
+skills-lock.json
+/agent-invest-frontend/.agents
+/agent-invest-frontend/.qoder
+/agent-invest-frontend/.continue
+/agent-invest-frontend/.trae
+/agent-invest-frontend/.windsurf
+/screenshots
+/.dev/
+/.playwright-mcp
+/agent-invest-frontend/screenshots/
+/agent-invest-frontend/.playwright-mcp/
+qodana.yaml
+**/.DS_Store
+# docs 目录整体只在本地保留，不提交任何文件（已跟踪的历史文件不受 ignore 影响）
+/docs
+/.cursor
+/.github/*
+!/.github/workflows/
+!/.github/workflows/**
+/.ci-deps/

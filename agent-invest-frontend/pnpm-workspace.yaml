@@ -1,0 +1,4 @@
+# vue-codemirror6 通过 vue-demi 适配 Vue；安装时允许生成匹配当前 Vue 的入口。
+allowBuilds:
+  vue-demi: true
+  '@parcel/watcher': true

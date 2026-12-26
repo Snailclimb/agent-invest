@@ -1,0 +1,3 @@
+# 本项目基线：JDK 25（Temurin），Maven 使用仓库自带 ./mvnw（固定 3.9.16）
+# Temurin 已发布 25.0.4 补丁版，升级本机 JDK 时同步更新下行
+java=25.0.4-tem
