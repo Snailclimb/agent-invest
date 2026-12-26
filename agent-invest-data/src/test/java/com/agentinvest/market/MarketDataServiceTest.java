@@ -27,6 +27,17 @@ import static org.mockito.Mockito.when;
 class MarketDataServiceTest {
 
     @Test
+    void getPrimaryStockBasicInfo_leavesEnrichmentToWorkbench() {
+        AStockDataClient client = mock(AStockDataClient.class);
+        StockIntelligenceService intelligence = mock(StockIntelligenceService.class);
+        var primary = DataResult.success(new StockBasicInfo(), "stock-info:tencent-first", 2L);
+        when(client.getStockBasicInfo("sh600519")).thenReturn(primary);
+
+        assertThat(service(client, intelligence).getPrimaryStockBasicInfo("sh600519")).isSameAs(primary);
+        verifyNoInteractions(intelligence);
+    }
+
+    @Test
     void getStockBasicInfo_enrichesMissingProfileFieldsFromEastMoney() throws Exception {
         AStockDataClient client = mock(AStockDataClient.class);
         StockIntelligenceService stockIntelligenceService = mock(StockIntelligenceService.class);

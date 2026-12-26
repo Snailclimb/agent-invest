@@ -13,6 +13,8 @@ export const marketApi = {
   getNewsBoards: (limit = 12) => api.get('/market/news/boards', { params: { limit } }),
   getNewsOverview: (limit = 4) => api.get('/market/news/overview', { params: { limit } }),
   analyzeNews: (title, content = '') => api.post('/market/news/analyze', { title, content }),
-  getResearchSnapshot: (code, sections = 'quote') =>
-    api.get(`/market/stocks/${code}/research-snapshot`, { params: { sections } })
+  getResearchSnapshot: (code, sections = 'quote', signal, refresh = false, background = false) =>
+    api.get(`/market/stocks/${code}/research-snapshot`, {
+      params: { sections, refresh: refresh || undefined, background: background || undefined }, signal
+    })
 }

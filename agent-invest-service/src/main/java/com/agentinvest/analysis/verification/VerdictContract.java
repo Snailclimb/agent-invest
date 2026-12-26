@@ -3,6 +3,7 @@ package com.agentinvest.analysis.verification;
 import lombok.experimental.UtilityClass;
 
 import java.math.BigDecimal;
+import java.util.Locale;
 import java.util.Set;
 
 @UtilityClass
@@ -13,8 +14,6 @@ public class VerdictContract {
     public static final String STANCE_NEUTRAL = "NEUTRAL";
     public static final String STANCE_UNKNOWN = "UNKNOWN";
     public static final String ACTION_WATCH = "WATCH";
-    public static final String DEFAULT_STANCE = STANCE_NEUTRAL;
-    public static final String DEFAULT_ACTION = ACTION_WATCH;
 
     public static final Set<String> VALID_STANCES = Set.of(
             STANCE_BULLISH,
@@ -41,11 +40,15 @@ public class VerdictContract {
     public static final BigDecimal MIN_CONFIDENCE = BigDecimal.ZERO;
     public static final BigDecimal MAX_CONFIDENCE = new BigDecimal("100");
 
+    public static boolean hasExplicitStance(String extractionStatus, String stance) {
+        return VerdictExtractionResult.STATUS_SUCCESS.equals(extractionStatus) && isValidStance(stance);
+    }
+
     public static boolean isValidStance(String value) {
-        return value != null && VALID_STANCES.contains(value.toUpperCase());
+        return value != null && VALID_STANCES.contains(value.toUpperCase(Locale.ROOT));
     }
 
     public static boolean isValidAction(String value) {
-        return value != null && VALID_ACTIONS.contains(value.toUpperCase());
+        return value != null && VALID_ACTIONS.contains(value.toUpperCase(Locale.ROOT));
     }
 }

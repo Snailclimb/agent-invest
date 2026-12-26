@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -154,14 +155,17 @@ class AnalysisReviewServiceTest {
                 verdictMapper, verificationMapper, marketDataService, strategyService, sessionMapper);
         LocalDateTime baseTime = LocalDateTime.of(2026, 1, 5, 9, 30);
         AnalysisVerdictEntity valid = verdict("valid", 7L, "PIPELINE", baseTime);
-        valid.setExtractionStatus(VerdictExtractionResult.STATUS_SUCCESS);
         AnalysisVerdictEntity failed = verdict("failed", 7L, "PIPELINE", baseTime.plusHours(1));
         failed.setExtractionStatus(VerdictExtractionResult.STATUS_FAILED);
         failed.setExtractionError("failed extraction");
-        when(verdictMapper.selectList(any())).thenReturn(List.of(valid, failed));
+        AnalysisVerdictEntity partial = verdict("partial", 7L, "PIPELINE", baseTime.plusHours(2));
+        partial.setExtractionStatus(VerdictExtractionResult.STATUS_PARTIAL);
+        partial.setStance("NEUTRAL");
+        when(verdictMapper.selectList(any())).thenReturn(List.of(valid, failed, partial));
         when(verificationMapper.selectList(any())).thenReturn(List.of(
                 verification("valid", true, "10.0000", "80.00"),
-                verification("failed", false, "-10.0000", "0.00")));
+                verification("failed", false, "-10.0000", "0.00"),
+                verification("partial", true, "0.0000", "80.00")));
         when(strategyService.listByIds(anyCollection())).thenReturn(List.of(
                 Strategy.builder().id(7L).name("趋势策略").build()));
         when(sessionMapper.selectList(any())).thenReturn(List.of());
@@ -170,8 +174,11 @@ class AnalysisReviewServiceTest {
         AnalysisReviewVO review = service.getReview(new AnalysisReviewService.AnalysisReviewQuery(
                 7L, "sh600519", null, null, null, null, null, 60));
 
-        assertEquals(2, review.getEvents().size());
+        assertEquals(3, review.getEvents().size());
         assertEquals(1, review.getSummary().getAnalysisCount());
+        assertEquals(Boolean.TRUE, review.getEvents().getFirst().getDirectionHit());
+        assertNull(review.getEvents().get(1).getDirectionHit());
+        assertNull(review.getEvents().get(2).getScore());
         assertEquals(new BigDecimal("1.0000"), review.getSummary().getDirectionHitRate());
         assertEquals(VerdictExtractionResult.STATUS_FAILED, review.getEvents().get(1).getExtractionStatus());
         assertEquals("failed extraction", review.getEvents().get(1).getExtractionError());
@@ -382,7 +389,7 @@ class AnalysisReviewServiceTest {
                 .stockName("贵州茅台")
                 .strategyId(strategyId)
                 .analysisMode(mode)
-                .stance("BULLISH")
+                .extractionStatus("SUCCESS").stance("BULLISH")
                 .action("WATCH")
                 .confidence(new BigDecimal("70"))
                 .createdAt(createdAt)

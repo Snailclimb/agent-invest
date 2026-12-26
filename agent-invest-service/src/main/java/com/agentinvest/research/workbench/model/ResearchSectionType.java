@@ -9,12 +9,12 @@ import java.util.Set;
 public enum ResearchSectionType {
   QUOTE("quote"),
   PROFILE("profile"),
+  PROFILE_BASIC("profile-basic"),
+  PROFILE_CONCEPTS("profile-concepts"),
   FINANCIALS("financials"),
   FUND_FLOW("fund-flow"),
   OWNERSHIP("ownership"),
   EVENTS("events");
-
-  private static final int MAX_SECTION_COUNT = 6;
 
   private final String apiValue;
 
@@ -39,9 +39,6 @@ public enum ResearchSectionType {
         .forEach(sections::add);
     if (sections.isEmpty()) {
       return Set.of(QUOTE);
-    }
-    if (sections.size() > MAX_SECTION_COUNT) {
-      throw new IllegalArgumentException("研究分区数量不能超过 " + MAX_SECTION_COUNT + " 个");
     }
     return Set.copyOf(sections);
   }

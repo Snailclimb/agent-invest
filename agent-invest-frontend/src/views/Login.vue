@@ -63,6 +63,10 @@ const loginForm = reactive({
   password: ''
 })
 
+if (import.meta.env.DEV && import.meta.env.LOCAL_LOGIN) {
+  Object.assign(loginForm, import.meta.env.LOCAL_LOGIN)
+}
+
 const rules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]

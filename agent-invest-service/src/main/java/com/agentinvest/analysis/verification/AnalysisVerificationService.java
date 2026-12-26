@@ -158,6 +158,17 @@ public class AnalysisVerificationService {
             markFailed(verification, "verdict not found");
             return;
         }
+        // 旧版可能已按正文推断的方向排队，定时验证和手工补跑都不能给这类任务打分。
+        if (!VerdictContract.hasExplicitStance(verdict.getExtractionStatus(), verdict.getStance())) {
+            verification.setStatus(STATUS_SKIPPED);
+            verification.setErrorMessage("missing explicit verdict stance");
+            verification.setDirectionHit(null);
+            verification.setTargetHit(null);
+            verification.setStopLossHit(null);
+            verification.setScore(null);
+            verification.setUpdatedAt(LocalDateTime.now());
+            return;
+        }
 
         BigDecimal entryPrice = verification.getEntryPrice() != null
                 ? verification.getEntryPrice() : verdict.getEntryPrice();
@@ -442,11 +453,19 @@ public class AnalysisVerificationService {
     }
 
     private AnalysisVerificationEntity findBySessionId(Long userId, String sessionId) {
-        return verificationMapper.selectOne(
-                new LambdaQueryWrapper<AnalysisVerificationEntity>()
-                        .eq(AnalysisVerificationEntity::getSessionId, sessionId)
-                        .eq(AnalysisVerificationEntity::getUserId, userId)
-                        .last("LIMIT 1"));
+        return verificationMapper.selectOne(visibleVerifications(userId)
+                .eq(AnalysisVerificationEntity::getSessionId, sessionId)
+                .last("LIMIT 1"));
+    }
+
+    // 保留旧任务供审计，详情、补跑入口和统计只读取有明确方向的任务。
+    private LambdaQueryWrapper<AnalysisVerificationEntity> visibleVerifications(Long userId) {
+        return new LambdaQueryWrapper<AnalysisVerificationEntity>()
+                .eq(AnalysisVerificationEntity::getUserId, userId)
+                .inSql(AnalysisVerificationEntity::getVerdictId, """
+                        SELECT id FROM analysis_verdict
+                        WHERE extraction_status = 'SUCCESS' AND UPPER(stance) IN ('BULLISH', 'BEARISH', 'NEUTRAL')
+                        """);
     }
 
     public Map<String, Object> getSessionResult(Long userId, String sessionId) {
@@ -464,8 +483,7 @@ public class AnalysisVerificationService {
     }
 
     public AnalysisVerificationSummaryVO getSummary(Long userId, String stockCode, Long strategyId) {
-        LambdaQueryWrapper<AnalysisVerificationEntity> wrapper = new LambdaQueryWrapper<AnalysisVerificationEntity>()
-                .eq(AnalysisVerificationEntity::getUserId, userId);
+        LambdaQueryWrapper<AnalysisVerificationEntity> wrapper = visibleVerifications(userId);
         if (stockCode != null && !stockCode.isBlank()) {
             wrapper.eq(AnalysisVerificationEntity::getStockCode, stockCode);
         }

@@ -19,9 +19,33 @@ const check = (name, pass, detail) => { checks.push({ name, pass, detail }); if 
 const start = () => page.locator('.research-composer').getByRole('button', { name: '开始分析', exact: true }).click()
 const switchStock = code => page.evaluate(c => window.researchPageFixture.switchStock(c), code)
 const history = text => [{ id: 'late-history', sessionStatus: 'COMPLETED', createdAt: '2026-10-06T08:00:00', outputs: { agentOutputs: { PORTFOLIO_MANAGER: { status: 'COMPLETED', fullOutput: text } } } }]
+async function checkFundFlow() {
+  await page.evaluate(() => window.researchPageFixture.holdFundFlow(true))
+  await page.getByText('研究资料', { exact: true }).click()
+  await page.getByRole('tab', { name: '资金' }).click()
+  const panel = page.getByRole('tabpanel', { name: '资金' })
+  const canvas = panel.locator('[data-testid="research-fund-flow-chart"] canvas').first()
+  for (const code of ['sh600000', 'sh600001']) {
+    if (code === 'sh600001') await switchStock(code)
+    await panel.locator('[data-state="loading"]').waitFor()
+    await page.evaluate(() => window.researchPageFixture.resolveFundFlow())
+    await panel.getByText(code === 'sh600000' ? '350.00' : '-150.00', { exact: true }).waitFor()
+    await canvas.waitFor({ state: 'visible' })
+  }
+  const top = (await canvas.boundingBox()).y
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await panel.locator('[role="status"] svg').waitFor()
+  check('fund-flow-refresh', (await canvas.boundingBox()).y === top, '刷新时保留图表且位置不跳动')
+  await page.evaluate(() => window.researchPageFixture.resolveFundFlow())
+  await panel.locator('[data-state="success"]').waitFor()
+  await page.evaluate(() => window.researchPageFixture.holdFundFlow(false))
+  await switchStock('sh600000')
+  await page.getByText('AI 研究', { exact: true }).first().click()
+}
 for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
   await page.setViewportSize({ width, height })
   await page.goto('http://127.0.0.1:3000/tests/browser/research-page.html#/research?stockCode=sh600000&stockName=样本A')
+  if (width === 1440) await checkFundFlow()
   const input = page.locator('textarea')
   await input.waitFor(); await input.fill('分析样本')
   await start()

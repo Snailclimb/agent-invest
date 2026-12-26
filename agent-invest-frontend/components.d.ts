@@ -72,6 +72,7 @@ declare module 'vue' {
     PageHeader: typeof import('./src/components/PageHeader.vue')['default']
     PalettePicker: typeof import('./src/components/PalettePicker.vue')['default']
     PortfolioRiskDataDetails: typeof import('./src/components/PortfolioRiskDataDetails.vue')['default']
+    ResearchChart: typeof import('./src/components/research/ResearchChart.vue')['default']
     ResearchComposer: typeof import('./src/components/research/chat/ResearchComposer.vue')['default']
     ResearchEvents: typeof import('./src/components/research/ResearchEvents.vue')['default']
     ResearchFinancials: typeof import('./src/components/research/ResearchFinancials.vue')['default']

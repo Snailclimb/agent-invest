@@ -30,12 +30,14 @@ public class ResearchWorkbenchController {
   @GetMapping("/api/market/stocks/{stockCode}/research-snapshot")
   public Result<ResearchSnapshotVO> getSnapshot(
       @PathVariable String stockCode,
-      @RequestParam(required = false) String sections) {
+      @RequestParam(required = false) String sections,
+      @RequestParam(defaultValue = "false") boolean refresh,
+      @RequestParam(defaultValue = "false") boolean background) {
     if (!StockCodeValidator.isValid(stockCode)) {
       throw new IllegalArgumentException("无效的股票代码格式: " + stockCode);
     }
     Set<ResearchSectionType> sectionTypes = ResearchSectionType.parse(sections);
-    return Result.success(toVO(workbenchService.getSnapshot(stockCode, sectionTypes)));
+    return Result.success(toVO(workbenchService.getSnapshot(stockCode, sectionTypes, refresh, background)));
   }
 
   private ResearchSnapshotVO toVO(ResearchSnapshot snapshot) {

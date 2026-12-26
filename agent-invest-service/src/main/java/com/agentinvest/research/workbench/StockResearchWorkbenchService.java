@@ -12,10 +12,12 @@ import com.agentinvest.research.workbench.model.ResearchSnapshot;
 import com.agentinvest.research.workbench.model.ResearchSnapshotStatus;
 import com.agentinvest.research.workbench.model.ResearchSourceResult;
 import com.agentinvest.research.workbench.model.ResearchSourceStatus;
+import com.stock.crawler.model.DataResult;
 import com.stock.crawler.model.StockBasicInfo;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.function.SingletonSupplier;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 
 /** 聚合个股研究工作台各分区数据。 */
 @Service
@@ -42,12 +45,21 @@ public class StockResearchWorkbenchService {
   private final MeterRegistry meterRegistry;
 
   public ResearchSnapshot getSnapshot(String stockCode, Set<ResearchSectionType> requestedSections) {
+    return getSnapshot(stockCode, requestedSections, false);
+  }
+
+  public ResearchSnapshot getSnapshot(
+      String stockCode, Set<ResearchSectionType> requestedSections, boolean refresh) {
+    return getSnapshot(stockCode, requestedSections, refresh, false);
+  }
+
+  public ResearchSnapshot getSnapshot(
+      String stockCode, Set<ResearchSectionType> requestedSections, boolean refresh, boolean background) {
     String normalizedCode = StockCodeValidator.validate(stockCode);
     Set<ResearchSectionType> sections = requestedSections == null || requestedSections.isEmpty()
         ? Set.of(ResearchSectionType.QUOTE)
         : requestedSections;
-    Map<ResearchSectionType, CompletableFuture<ResearchSection>> futures = new LinkedHashMap<>();
-    sections.forEach(section -> futures.put(section, fetchSection(normalizedCode, section)));
+    var futures = fetchSections(normalizedCode, sections, refresh, background);
     awaitRequestDeadline(futures);
 
     Map<String, ResearchSection> results = new LinkedHashMap<>();
@@ -59,17 +71,27 @@ public class StockResearchWorkbenchService {
     return new ResearchSnapshot(normalizedCode, status, OffsetDateTime.now(), Map.copyOf(results));
   }
 
-  private CompletableFuture<ResearchSection> fetchSection(
-      String stockCode,
-      ResearchSectionType section) {
-    return switch (section) {
-      case QUOTE -> fetchQuote(stockCode);
-      case PROFILE -> fetchProfile(stockCode);
-      case FINANCIALS -> fetchFinancials(stockCode);
-      case FUND_FLOW -> fetchFundFlow(stockCode);
-      case OWNERSHIP -> fetchOwnership(stockCode);
-      case EVENTS -> fetchEvents(stockCode);
-    };
+  private Map<ResearchSectionType, CompletableFuture<ResearchSection>> fetchSections(
+      String stockCode, Set<ResearchSectionType> sections, boolean refresh, boolean background) {
+    // 按需启动。旧版完整画像和独立分区在同一快照中复用相同任务，强制刷新时也只查一次。
+    var basic = SingletonSupplier.of(() -> fetchProfileBasic(stockCode, refresh, background));
+    var concepts = SingletonSupplier.of(() -> fetchProfileConcepts(stockCode, refresh, background));
+    Map<ResearchSectionType, CompletableFuture<ResearchSection>> futures = new LinkedHashMap<>();
+    for (ResearchSectionType section : sections) {
+      futures.put(section, switch (section) {
+        case QUOTE -> fetchQuote(stockCode);
+        case PROFILE -> basic.obtain().thenCombine(concepts.obtain(), this::assembleProfile);
+        case PROFILE_BASIC -> basic.obtain().thenApply(this::assembleProfile);
+        case PROFILE_CONCEPTS -> concepts.obtain().thenApply(this::assembleProfile);
+        case FINANCIALS -> fetchReport(stockCode, section, properties.getMaxFinancialPeriods(),
+            refresh, background, marketDataService::getFinancialIndicators);
+        case FUND_FLOW -> fetchFundFlow(stockCode);
+        case OWNERSHIP -> fetchReport(stockCode, section, properties.getMaxOwnershipPeriods(),
+            refresh, false, marketDataService::getShareholderConcentration);
+        case EVENTS -> fetchEvents(stockCode);
+      });
+    }
+    return futures;
   }
 
   private CompletableFuture<ResearchSection> fetchQuote(String stockCode) {
@@ -80,44 +102,79 @@ public class StockResearchWorkbenchService {
     return quote.thenApply(result -> sectionAssembler.assemble(List.of(result), result.data()));
   }
 
-  private CompletableFuture<ResearchSection> fetchProfile(String stockCode) {
+  private CompletableFuture<ProfilePart> fetchProfileBasic(
+      String stockCode, boolean refresh, boolean background) {
     CompletableFuture<ResearchSourceResult> basic = sourceCoordinator.fetch(
         new SourceRequestKey("stock-basic", stockCode, null),
-        properties.getEastmoneyTimeout(),
-        () -> marketDataService.getStockBasicInfo(stockCode));
-    CompletableFuture<ResearchSourceResult> concepts = sourceCoordinator.fetch(
-        new SourceRequestKey("concepts", stockCode, null),
-        properties.getEastmoneyTimeout(),
-        () -> marketDataService.getConceptBlocks(stockCode));
+        properties.getEastmoneyTimeout(), refresh, background,
+        () -> marketDataService.getPrimaryStockBasicInfo(stockCode));
     return basic.thenCompose(basicResult -> {
-      CompletableFuture<ResearchSourceResult> enrichment = needsBasicEnrichment(basicResult.data())
+      CompletableFuture<ResearchSourceResult> enrichment = needsBasicEnrichment(basicResult)
           ? sourceCoordinator.fetch(
               new SourceRequestKey("stock-basic-eastmoney", stockCode, null),
-              properties.getEastmoneyTimeout(),
+              properties.getEastmoneyTimeout(), refresh, background,
               () -> marketDataService.getStockBasicInfoFromEastMoney(stockCode))
           : CompletableFuture.completedFuture(null);
-      return enrichment.thenCombine(concepts, (enrichmentResult, conceptsResult) -> {
+      return enrichment.thenApply(enrichmentResult -> {
         ResearchSourceResult mergedBasic = mergeBasicResult(basicResult, enrichmentResult);
         List<ResearchSourceResult> sources = new ArrayList<>();
         sources.add(basicResult);
         if (enrichmentResult != null) {
           sources.add(enrichmentResult);
         }
-        sources.add(conceptsResult);
-        return sectionAssembler.assemble(
-            sources,
-            dataMap("basic", mergedBasic, "concepts", conceptsResult));
+        return new ProfilePart(sources, dataMap("basic", mergedBasic));
       });
     });
   }
 
-  private CompletableFuture<ResearchSection> fetchFinancials(String stockCode) {
-    int limit = properties.getMaxFinancialPeriods();
-    CompletableFuture<ResearchSourceResult> financials = sourceCoordinator.fetch(
-        new SourceRequestKey("financials", stockCode, limit),
-        properties.getEastmoneyTimeout(),
-        () -> marketDataService.getFinancialIndicators(stockCode, limit));
-    return financials.thenApply(result -> sectionAssembler.assemble(List.of(result), result.data()));
+  private CompletableFuture<ProfilePart> fetchProfileConcepts(
+      String stockCode, boolean refresh, boolean background) {
+    SourceRequestKey key = new SourceRequestKey("concepts", stockCode, null);
+    return sourceCoordinator.fetch(key, properties.getEastmoneyTimeout(), refresh, background,
+        () -> marketDataService.getConceptBlocks(stockCode))
+        .thenApply(result -> {
+          List<ResearchSourceResult> sources = new ArrayList<>();
+          ResearchSourceResult available = withFallback(key, result, sources);
+          return new ProfilePart(sources, dataMap("concepts", available));
+        });
+  }
+
+  private record ProfilePart(List<ResearchSourceResult> sources, Map<String, Object> data) {}
+
+  private ResearchSection assembleProfile(ProfilePart... parts) {
+    List<ResearchSourceResult> sources = new ArrayList<>();
+    Map<String, Object> data = new LinkedHashMap<>();
+    for (ProfilePart part : parts) {
+      sources.addAll(part.sources());
+      data.putAll(part.data());
+    }
+    return sectionAssembler.assemble(sources, data);
+  }
+
+  private CompletableFuture<ResearchSection> fetchReport(
+      String stockCode, ResearchSectionType section, int limit, boolean refresh, boolean background,
+      BiFunction<String, Integer, DataResult<?>> fetcher) {
+    SourceRequestKey key = new SourceRequestKey(section.apiValue(), stockCode, limit);
+    return sourceCoordinator.fetch(key, properties.getEastmoneyTimeout(), refresh, background,
+        () -> fetcher.apply(stockCode, limit))
+        .thenApply(result -> {
+          List<ResearchSourceResult> sources = new ArrayList<>();
+          ResearchSourceResult available = withFallback(key, result, sources);
+          return sectionAssembler.assemble(sources, available.data());
+        });
+  }
+
+  private ResearchSourceResult withFallback(
+      SourceRequestKey key, ResearchSourceResult result, List<ResearchSourceResult> sources) {
+    sources.add(result);
+    if (result.status() == ResearchSourceStatus.FAILED) {
+      ResearchSourceResult cached = sourceCoordinator.fallback(key);
+      if (cached != null) {
+        sources.add(cached);
+        return cached;
+      }
+    }
+    return result;
   }
 
   private CompletableFuture<ResearchSection> fetchFundFlow(String stockCode) {
@@ -127,15 +184,6 @@ public class StockResearchWorkbenchService {
         () -> marketDataService.getFundFlowDaily(stockCode, 30));
     return daily.thenApply(result -> sectionAssembler.assemble(
         List.of(result), dataMap("daily", result)));
-  }
-
-  private CompletableFuture<ResearchSection> fetchOwnership(String stockCode) {
-    int limit = properties.getMaxOwnershipPeriods();
-    CompletableFuture<ResearchSourceResult> ownership = sourceCoordinator.fetch(
-        new SourceRequestKey("ownership", stockCode, limit),
-        properties.getEastmoneyTimeout(),
-        () -> marketDataService.getShareholderConcentration(stockCode, limit));
-    return ownership.thenApply(result -> sectionAssembler.assemble(List.of(result), result.data()));
   }
 
   private CompletableFuture<ResearchSection> fetchEvents(String stockCode) {
@@ -170,15 +218,19 @@ public class StockResearchWorkbenchService {
     for (int index = 0; index < values.length; index += 2) {
       String key = String.valueOf(values[index]);
       ResearchSourceResult result = (ResearchSourceResult) values[index + 1];
-      if (result.status() != ResearchSourceStatus.FAILED) {
+      if (result.status() == ResearchSourceStatus.SUCCESS) {
         data.put(key, result.data());
       }
     }
     return data;
   }
 
-  private boolean needsBasicEnrichment(Object data) {
-    if (!(data instanceof StockBasicInfo info)) {
+  private boolean needsBasicEnrichment(ResearchSourceResult result) {
+    // 爬虫在腾讯不可用或启用补全时已查询东财，字段仍缺失时不要再占一个限流时段。
+    if (result.source() != null && result.source().contains("eastmoney")) {
+      return false;
+    }
+    if (!(result.data() instanceof StockBasicInfo info)) {
       return true;
     }
     return !hasText(info.getIndustry())
@@ -209,7 +261,15 @@ public class StockResearchWorkbenchService {
           enrichmentResult.message(),
           enriched);
     }
-    mergeStockBasicInfo(basic, enriched);
+    // 合并中的基础数据可能被多个请求共享。
+    StockBasicInfo merged = new StockBasicInfo();
+    mergeStockBasicInfo(merged, basic);
+    mergeStockBasicInfo(merged, enriched);
+    // 长期缓存的补充资料只有股本，用本次行情价格计算流通市值。
+    if (merged.getFloatMarketCap() == null && basic.getPrice() != null && basic.getPrice().signum() > 0
+        && merged.getFloatShares() != null && merged.getFloatShares().signum() > 0) {
+      merged.setFloatMarketCap(basic.getPrice().multiply(merged.getFloatShares()));
+    }
     return new ResearchSourceResult(
         basicResult.name(),
         basicResult.status(),
@@ -219,7 +279,7 @@ public class StockResearchWorkbenchService {
         basicResult.stale(),
         basicResult.failureType(),
         basicResult.message(),
-        basic);
+        merged);
   }
 
   private void mergeStockBasicInfo(StockBasicInfo target, StockBasicInfo source) {

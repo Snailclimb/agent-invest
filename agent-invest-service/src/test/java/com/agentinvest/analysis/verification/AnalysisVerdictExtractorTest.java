@@ -23,7 +23,7 @@ class AnalysisVerdictExtractorTest {
                 "riskPoints":["risk1"],"watchPoints":["watch1"]}
                 </verdict_json>""";
 
-        VerdictExtractionResult result = extractor.extract(output, "BEARISH", "test thesis");
+        VerdictExtractionResult result = extractor.extract(output, "test thesis");
 
         assertEquals("SUCCESS", result.getStatus());
         assertEquals("BULLISH", result.getStance());
@@ -37,37 +37,36 @@ class AnalysisVerdictExtractorTest {
         assertEquals(1, result.getWatchPoints().size());
     }
 
-    @Test
-    void extract_partial_whenNoVerdictTag() {
-        String output = "plain text without verdict json tag";
-
-        VerdictExtractionResult result = extractor.extract(output, "BULLISH", "fallback thesis");
-
-        assertEquals("PARTIAL", result.getStatus());
-        assertEquals("BULLISH", result.getStance());
-        assertEquals("fallback thesis", result.getCoreThesis());
-    }
-
-    @Test
-    void extract_failed_whenNoVerdictTagAndNoValidFallbackStance() {
-        VerdictExtractionResult result = extractor.extract("plain text", null, "thesis");
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "建议先观察",
+            "<verdict_json>{invalid json}</verdict_json>",
+            "<verdict_json>{\"stance\":\"BULLISH\"}",
+            "<verdict_json>null</verdict_json>",
+            "<verdict_json>{\"action\":\"BUY\"}</verdict_json>",
+            "<verdict_json>{\"stance\":null}</verdict_json>",
+            "<verdict_json>{\"stance\":42}</verdict_json>",
+            "<verdict_json>{\"stance\":\" \"}</verdict_json>",
+            "<verdict_json>{\"stance\":\"UNKNOWN\"}</verdict_json>",
+            "<verdict_json>{\"stance\":\"WATCH\"}</verdict_json>",
+            "<verdict_json>{\"stance\":\"BULLISH\",\"stance\":\"BEARISH\"}</verdict_json>",
+            "<verdict_json>{\"stance\":\"BULLISH\"} {\"stance\":\"BEARISH\"}</verdict_json>",
+            "<verdict_json>{\"stance\":\"BULLISH\"}</verdict_json><verdict_json>{\"stance\":\"BEARISH\"}</verdict_json>"
+    })
+    void rejectsMissingInvalidOrAmbiguousStance(String output) {
+        VerdictExtractionResult result = extractor.extract(output, "thesis");
 
         assertEquals("FAILED", result.getStatus());
-    }
-
-    @Test
-    void extract_partial_whenInvalidJson() {
-        String output = "<verdict_json>{invalid json}</verdict_json>";
-
-        VerdictExtractionResult result = extractor.extract(output, "BEARISH", "thesis");
-
-        assertEquals("PARTIAL", result.getStatus());
-        assertEquals("BEARISH", result.getStance());
+        assertEquals("UNKNOWN", result.getStance());
+        assertEquals("thesis", result.getCoreThesis());
+        assertNotNull(result.getErrorMessage());
+        assertNull(result.getAction());
+        assertNull(result.getConfidence());
     }
 
     @Test
     void extract_failed_whenEmptyOutput() {
-        VerdictExtractionResult result = extractor.extract(null, null, null);
+        VerdictExtractionResult result = extractor.extract(null, null);
 
         assertEquals("FAILED", result.getStatus());
         assertEquals("UNKNOWN", result.getStance());
@@ -79,7 +78,7 @@ class AnalysisVerdictExtractorTest {
     void extract_defaultsForMissingFields() {
         String output = "<verdict_json>{\"stance\":\"NEUTRAL\"}</verdict_json>";
 
-        VerdictExtractionResult result = extractor.extract(output, null, null);
+        VerdictExtractionResult result = extractor.extract(output, null);
 
         assertEquals("SUCCESS", result.getStatus());
         assertEquals("NEUTRAL", result.getStance());
@@ -92,7 +91,7 @@ class AnalysisVerdictExtractorTest {
     void extract_clampsConfidenceAndHorizonDays() {
         String output = "<verdict_json>{\"stance\":\"BULLISH\",\"confidence\":150,\"horizonDays\":50}</verdict_json>";
 
-        VerdictExtractionResult result = extractor.extract(output, null, null);
+        VerdictExtractionResult result = extractor.extract(output, null);
 
         assertEquals(new BigDecimal("100"), result.getConfidence());
         assertEquals(20, result.getHorizonDays());
@@ -102,7 +101,7 @@ class AnalysisVerdictExtractorTest {
     void extract_normalizesFractionalConfidenceToPercent() {
         String output = "<verdict_json>{\"stance\":\"BULLISH\",\"confidence\":0.60}</verdict_json>";
 
-        VerdictExtractionResult result = extractor.extract(output, null, null);
+        VerdictExtractionResult result = extractor.extract(output, null);
 
         assertEquals(0, new BigDecimal("60").compareTo(result.getConfidence()));
     }
@@ -111,7 +110,7 @@ class AnalysisVerdictExtractorTest {
     void extract_normalizesCompoundStanceAliases() {
         String output = "<verdict_json>{\"stance\":\"NEUTRAL_BULLISH\"}</verdict_json>";
 
-        VerdictExtractionResult result = extractor.extract(output, "NEUTRAL", null);
+        VerdictExtractionResult result = extractor.extract(output, null);
 
         assertEquals("BULLISH", result.getStance());
     }
@@ -127,20 +126,10 @@ class AnalysisVerdictExtractorTest {
 
         String output = "<verdict_json>{\"stance\":\"BULLISH\",\"riskPoints\":" + points + "}</verdict_json>";
 
-        VerdictExtractionResult result = extractor.extract(output, null, null);
+        VerdictExtractionResult result = extractor.extract(output, null);
 
         assertEquals(10, result.getRiskPoints().size());
         assertEquals(200, result.getRiskPoints().get(0).length());
-    }
-
-    @Test
-    void extract_invalidStance_usesFallback() {
-        String output = "<verdict_json>{\"stance\":\"UNKNOWN\"}</verdict_json>";
-
-        VerdictExtractionResult result = extractor.extract(output, "BEARISH", "thesis");
-
-        assertEquals("SUCCESS", result.getStatus());
-        assertEquals("BEARISH", result.getStance());
     }
 
     @Test
@@ -163,7 +152,7 @@ class AnalysisVerdictExtractorTest {
     void extract_success_withRealisticPortfolioManagerFixtures(String fixtureName) throws Exception {
         String output = loadFixture(fixtureName);
 
-        VerdictExtractionResult result = extractor.extract(output, "BULLISH", "fixture thesis");
+        VerdictExtractionResult result = extractor.extract(output, "fixture thesis");
 
         assertEquals("SUCCESS", result.getStatus());
         assertNotNull(result.getStance());
@@ -178,7 +167,7 @@ class AnalysisVerdictExtractorTest {
     @Test
     void extract_success_withLowercaseEnumsAndStringNumbers() throws Exception {
         VerdictExtractionResult result = extractor.extract(
-                loadFixture("neutral-string-fields.md"), null, "thesis");
+                loadFixture("neutral-string-fields.md"), "thesis");
 
         assertEquals("NEUTRAL", result.getStance());
         assertEquals("HOLD", result.getAction());
@@ -189,33 +178,11 @@ class AnalysisVerdictExtractorTest {
     @Test
     void extract_success_withInvalidActionDropsAction() throws Exception {
         VerdictExtractionResult result = extractor.extract(
-                loadFixture("bearish-invalid-action.md"), null, "thesis");
+                loadFixture("bearish-invalid-action.md"), "thesis");
 
         assertEquals("BEARISH", result.getStance());
         assertNull(result.getAction());
         assertEquals(new BigDecimal("21.50"), result.getEntryPrice());
-    }
-
-    @Test
-    void extract_partial_whenVerdictEndTagMissing() {
-        String output = "<verdict_json>{\"stance\":\"BULLISH\"}";
-
-        VerdictExtractionResult result = extractor.extract(output, "NEUTRAL", "thesis");
-
-        assertEquals("PARTIAL", result.getStatus());
-        assertEquals("NEUTRAL", result.getStance());
-        assertEquals("WATCH", result.getAction());
-    }
-
-    @Test
-    void extract_failed_whenInvalidStanceHasNoFallback() {
-        String output = "<verdict_json>{\"stance\":\"UNKNOWN\"}</verdict_json>";
-
-        VerdictExtractionResult result = extractor.extract(output, null, "thesis");
-
-        assertEquals("FAILED", result.getStatus());
-        assertEquals("UNKNOWN", result.getStance());
-        assertNull(result.getAction());
     }
 
     private String loadFixture(String name) throws Exception {

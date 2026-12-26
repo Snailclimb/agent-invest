@@ -12,6 +12,13 @@ import java.time.LocalDateTime;
 @Service
 public class AlertRuleService extends ServiceImpl<AlertRuleMapper, AlertRuleEntity> {
 
+    // updated_at 也是扫描快照的版本。按数据库当前行递增，避免同一微秒内的写入或时钟回拨复用旧版本。
+    static LambdaUpdateWrapper<AlertRuleEntity> versionedUpdate(Long ruleId, LocalDateTime now) {
+        return new LambdaUpdateWrapper<AlertRuleEntity>()
+                .eq(AlertRuleEntity::getId, ruleId)
+                .setSql("updated_at = GREATEST({0}, updated_at + INTERVAL '1 microsecond')", now);
+    }
+
     public boolean markTriggeredIfEligible(AlertRuleEntity rule, BigDecimal currentValue, LocalDateTime now) {
         if (rule.getUpdatedAt() == null) {
             throw new IllegalArgumentException("rule.updatedAt must not be null when claiming an alert trigger");
@@ -22,16 +29,13 @@ public class AlertRuleService extends ServiceImpl<AlertRuleMapper, AlertRuleEnti
                 : Math.max(rule.getCooldownMinutes(), 1);
         LocalDateTime cooldownBoundary = now.minusMinutes(cooldown);
 
-        LambdaUpdateWrapper<AlertRuleEntity> wrapper = new LambdaUpdateWrapper<AlertRuleEntity>()
-                .eq(AlertRuleEntity::getId, rule.getId())
+        LambdaUpdateWrapper<AlertRuleEntity> wrapper = versionedUpdate(rule.getId(), now)
+                .eq(AlertRuleEntity::getUpdatedAt, rule.getUpdatedAt())
                 .eq(AlertRuleEntity::getEnabled, true)
                 .and(w -> w.isNull(AlertRuleEntity::getExpireAt).or().gt(AlertRuleEntity::getExpireAt, now))
                 .set(AlertRuleEntity::getTriggered, !repeatable)
                 .set(AlertRuleEntity::getTriggeredAt, now)
-                .set(AlertRuleEntity::getTriggeredValue, currentValue)
-                .set(AlertRuleEntity::getUpdatedAt, now);
-
-        wrapper.eq(AlertRuleEntity::getUpdatedAt, rule.getUpdatedAt());
+                .set(AlertRuleEntity::getTriggeredValue, currentValue);
 
         if (repeatable) {
             wrapper.and(w -> w.isNull(AlertRuleEntity::getTriggeredAt)

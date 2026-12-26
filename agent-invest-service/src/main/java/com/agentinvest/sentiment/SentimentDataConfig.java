@@ -52,10 +52,9 @@ public class SentimentDataConfig {
     private int gubaCommentsPerPost = 5;
 
     /**
-     * 抓取股吧热帖评论的并发度。用虚拟线程并行抓取、Semaphore 限流，
-     * 把“为每个热帖串行抓评论”改成有界并行，平衡提速与反爬风险。
+     * 预热和前台抓取股吧精选评论共享的并发上限。默认只占一个东财排队位置。
      */
-    private int gubaCommentsParallelism = 5;
+    private int gubaCommentsParallelism = 1;
 
     /**
      * fetchAndCacheGubaPosts 被中断后等待 worker 退出的总预算（不论 worker 数）。

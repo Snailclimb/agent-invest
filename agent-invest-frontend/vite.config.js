@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { globSync } from 'node:fs'
 import path from 'path'
@@ -19,6 +19,20 @@ export default defineConfig({
     include: ['element-plus/es', ...elementPlusStyles]
   },
   plugins: [
+    {
+      name: 'local-login-prefill',
+      apply: 'serve',
+      config(config, { mode, isPreview }) {
+        // 仅向本机开发服务提供显式配置的测试账号，避免共享预览和构建产物携带口令。
+        if (mode !== 'development' || isPreview || !['127.0.0.1', 'localhost', '::1'].includes(config.server?.host)) return
+        if (apiProxyTarget !== 'http://127.0.0.1:8888') return
+        const { LOCAL_LOGIN_USERNAME: username, LOCAL_LOGIN_PASSWORD: password } =
+          loadEnv(mode, import.meta.dirname, 'LOCAL_LOGIN_')
+        if (username && password) {
+          return { define: { 'import.meta.env.LOCAL_LOGIN': JSON.stringify({ username, password }) } }
+        }
+      }
+    },
     vue(),
     AutoImport({
       resolvers: [ElementPlusResolver()]

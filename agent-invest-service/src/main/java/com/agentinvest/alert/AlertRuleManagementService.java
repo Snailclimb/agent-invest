@@ -10,6 +10,7 @@ import java.time.LocalDateTime;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** Owns alert-rule validation, normalization and state changes. */
 @Service
@@ -60,27 +61,43 @@ public class AlertRuleManagementService {
         return rule;
     }
 
+    @Transactional
     public AlertRuleEntity update(Long userId, Long ruleId, AlertRuleCommand command) {
-        AlertRuleEntity rule = requireOwned(userId, ruleId);
+        AlertRuleEntity rule = new AlertRuleEntity();
         apply(rule, command);
-        alertRuleService.updateById(rule);
-        return rule;
+        // 只更新表单字段，避免用编辑前的快照覆盖扫描刚写入的触发状态。
+        updateOwned(userId, AlertRuleService.versionedUpdate(ruleId, LocalDateTime.now())
+                .set(AlertRuleEntity::getStockCode, rule.getStockCode())
+                .set(AlertRuleEntity::getStockName, rule.getStockName())
+                .set(AlertRuleEntity::getRuleType, rule.getRuleType())
+                .set(AlertRuleEntity::getConditionType, rule.getConditionType())
+                .set(AlertRuleEntity::getTargetValue, rule.getTargetValue())
+                .set(AlertRuleEntity::getEnabled, rule.getEnabled())
+                .set(AlertRuleEntity::getRepeatable, rule.getRepeatable())
+                .set(AlertRuleEntity::getCooldownMinutes, rule.getCooldownMinutes())
+                .set(rule.getRemark() != null, AlertRuleEntity::getRemark, rule.getRemark())
+                .set(rule.getExpireAt() != null, AlertRuleEntity::getExpireAt, rule.getExpireAt()));
+        return requireOwned(userId, ruleId);
     }
 
+    @Transactional
     public AlertRuleEntity toggle(Long userId, Long ruleId, boolean enabled) {
-        AlertRuleEntity rule = requireOwned(userId, ruleId);
-        rule.setEnabled(enabled);
-        alertRuleService.updateById(rule);
-        return rule;
+        updateOwned(userId, AlertRuleService.versionedUpdate(ruleId, LocalDateTime.now())
+                .set(AlertRuleEntity::getEnabled, enabled));
+        return requireOwned(userId, ruleId);
     }
 
     public void reset(Long userId, Long ruleId) {
-        AlertRuleEntity rule = requireOwned(userId, ruleId);
-        alertRuleService.update(new LambdaUpdateWrapper<AlertRuleEntity>()
-                .eq(AlertRuleEntity::getId, rule.getId())
+        updateOwned(userId, AlertRuleService.versionedUpdate(ruleId, LocalDateTime.now())
                 .set(AlertRuleEntity::getTriggered, false)
                 .set(AlertRuleEntity::getTriggeredAt, null)
                 .set(AlertRuleEntity::getTriggeredValue, null));
+    }
+
+    private void updateOwned(Long userId, LambdaUpdateWrapper<AlertRuleEntity> update) {
+        if (!alertRuleService.update(update.eq(AlertRuleEntity::getUserId, userId))) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "预警规则不存在");
+        }
     }
 
     public void delete(Long userId, Long ruleId) {

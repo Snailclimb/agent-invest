@@ -24,12 +24,14 @@
       </el-button>
     </div>
 
-    <el-tabs v-model="activeTab" class="workbench-tabs" stretch @tab-change="loadActiveTab">
+    <el-empty v-if="!stockCode" description="请选择股票查看研究资料" />
+    <el-tabs v-else v-model="activeTab" class="workbench-tabs" stretch>
       <el-tab-pane label="概览" name="overview">
         <ResearchOverview
           :selected-stock="selectedStock"
           :quote-state="quoteState"
-          :profile-state="profileState"
+          :profile-basic-state="profileBasicState"
+          :profile-concepts-state="profileConceptsState"
           :financial-state="financialState"
           @refresh="refresh"
         />
@@ -51,7 +53,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { formatChange, formatPrice } from '@/utils/format'
 import { useResearchWorkbench } from '@/composables/useResearchWorkbench'
@@ -70,16 +72,22 @@ const props = defineProps({
 defineEmits(['close', 'start-analysis', 'create-alert', 'open-review'])
 
 const activeTab = ref('overview')
+const active = ref(true)
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
 const {
   getEntry,
   loadSection,
+  loadOverview,
   refreshSection,
+  refreshProfile,
   invalidateStock
 } = useResearchWorkbench()
 
 const stockCode = computed(() => props.selectedStock?.stockCode || props.selectedStock?.code || '')
 const quoteState = computed(() => getEntry(stockCode.value, 'quote'))
-const profileState = computed(() => getEntry(stockCode.value, 'profile'))
+const profileBasicState = computed(() => getEntry(stockCode.value, 'profile-basic'))
+const profileConceptsState = computed(() => getEntry(stockCode.value, 'profile-concepts'))
 const financialState = computed(() => getEntry(stockCode.value, 'financials'))
 const fundFlowState = computed(() => getEntry(stockCode.value, 'fund-flow'))
 const ownershipState = computed(() => getEntry(stockCode.value, 'ownership'))
@@ -94,30 +102,20 @@ const priceTone = computed(() => Number(currentQuote.value.changePercent) > 0
   ? 'up'
   : Number(currentQuote.value.changePercent) < 0 ? 'down' : '')
 
-const loadOverview = () => {
-  if (!stockCode.value) return
-  loadSection(stockCode.value, 'quote')
-  loadSection(stockCode.value, 'profile')
-  loadSection(stockCode.value, 'financials')
-}
-
-const loadActiveTab = tab => {
-  if (!props.visible || !stockCode.value) return
-  if (tab === 'overview') loadOverview()
-  else loadSection(stockCode.value, tab)
-}
-
+// 公司画像的整卡刷新同时更新基础资料和概念板块；子分区只刷新自己这一块。
 const refresh = section => {
-  if (stockCode.value) refreshSection(stockCode.value, section)
+  if (!stockCode.value) return
+  if (section === 'profile') refreshProfile(stockCode.value)
+  else refreshSection(stockCode.value, section)
 }
 
 watch(
-  [() => props.visible, stockCode],
-  ([visible, code], [, previousCode]) => {
+  [() => props.visible && active.value, stockCode, activeTab],
+  ([visible, code, tab], [, previousCode], onCleanup) => {
     if (previousCode && previousCode !== code) invalidateStock(previousCode)
     if (!visible || !code) return
-    if (activeTab.value === 'overview') loadOverview()
-    else loadSection(code, activeTab.value)
+    if (tab === 'overview') onCleanup(loadOverview(code))
+    else loadSection(code, tab)
   },
   { immediate: true }
 )

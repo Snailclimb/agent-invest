@@ -1,5 +1,6 @@
 package com.agentinvest.sentiment;
 
+import com.agentinvest.market.util.StockCodeNormalizer;
 import com.agentinvest.sentiment.model.GubaPostWithComments;
 import com.agentinvest.sentiment.model.SentimentDataCache;
 import com.agentinvest.sentiment.model.SentimentPrefetchResult;
@@ -50,6 +51,7 @@ public class SentimentDataService {
     // 爬虫服务（纯 Java 实现，无需 Spring 注入）
     private final ResearchReportService researchReportService;
     private final GubaService gubaService;
+    private final Semaphore commentPermits;
 
     public SentimentDataService(
             StringRedisTemplate redisTemplate,
@@ -60,6 +62,7 @@ public class SentimentDataService {
         this.objectMapper = objectMapper;
         this.researchReportService = new ResearchReportService();
         this.gubaService = new GubaService();
+        this.commentPermits = new Semaphore(Math.max(1, config.getGubaCommentsParallelism()), true);
     }
 
     // ==================== 研报数据 ====================
@@ -124,27 +127,21 @@ public class SentimentDataService {
             // 2. 按阅读量过滤和排序
             List<GubaPost> hotPosts = filterAndSortByReadCount(allPosts);
 
-            // 3. 为每个热帖并行获取精选评论（虚拟线程 + Semaphore 限并发）。
-            // 原实现串行抓取每个热帖的评论，是舆情阶段的主要耗时；GubaService 无可变共享状态
-            //（ObjectMapper/DateTimeFormatter 均线程安全），可安全并行。Semaphore 限并发，
-            // 保留 randomDelay 反爬错峰，把 N 次串行等待压到 ceil(N/parallelism) 批。
-            // parallelism clamp 到 >=1：配置 <=0 时 worker 会永久等 permit、主线程 join 卡死。
-            int parallelism = Math.max(1, config.getGubaCommentsParallelism());
+            // 3. 预热与前台共享限额，避免多批评论同时挤占财务等请求的东财限流队列。
             GubaPostWithComments[] slots = new GubaPostWithComments[hotPosts.size()];
-            Semaphore semaphore = new Semaphore(parallelism);
             List<Thread> workers = new ArrayList<>(hotPosts.size());
             for (int i = 0; i < hotPosts.size(); i++) {
                 final int idx = i;
                 final GubaPost post = hotPosts.get(i);
                 workers.add(Thread.startVirtualThread(() -> {
                     try {
-                        semaphore.acquire();
+                        commentPermits.acquire();
                         try {
                             if (!active.getAsBoolean()) throw new InterruptedException();
                             slots[idx] = new GubaPostWithComments(post, fetchTopComments(post.getPostId()));
                             randomDelay();
                         } finally {
-                            semaphore.release();
+                            commentPermits.release();
                         }
                     } catch (InterruptedException e) {
                         commentFailures.incrementAndGet();
@@ -281,29 +278,38 @@ public class SentimentDataService {
                 .limit(config.getGubaCommentsPerPost()).toList();
     }
 
+    private static String cacheStockCode(String stockCode) {
+        // Stream 传交易所前缀，Agent 传裸码。只合并可无歧义还原的代码，保留 sh000001 等指数前缀。
+        String qualified = StockCodeNormalizer.normalizeStockCode(stockCode);
+        String bare = StockCodeNormalizer.stripExchangePrefix(qualified);
+        return qualified.equals(StockCodeNormalizer.normalizeStockCode(bare)) ? bare : qualified;
+    }
+
     private <T> List<T> readFreshCache(String prefix, String stockCode, java.time.Duration ttl,
                                      TypeReference<SentimentDataCache<List<T>>> type) {
+        String cacheCode = cacheStockCode(stockCode);
         try {
-            String json = redisTemplate.opsForValue().get(prefix + stockCode);
+            String json = redisTemplate.opsForValue().get(prefix + cacheCode);
             if (json == null) return null;
             SentimentDataCache<List<T>> cache = objectMapper.readValue(json, type);
-            if (cache != null && stockCode.equals(cache.getStockCode()) && cache.getFetchedAt() > 0
+            if (cache != null && cacheCode.equals(cache.getStockCode()) && cache.getFetchedAt() > 0
                     && cache.getFetchedAt() <= System.currentTimeMillis() && !cache.isExpired(ttl.toMillis())) {
                 return cache.getData();
             }
         } catch (Exception ex) {
-            log.warn("sentiment_cache_read_failed key={} message={}", prefix + stockCode, ex.getMessage());
+            log.warn("sentiment_cache_read_failed key={} message={}", prefix + cacheCode, ex.getMessage());
         }
         return null;
     }
 
     private boolean writeCache(String prefix, String stockCode, Object data, java.time.Duration ttl) {
+        String cacheCode = cacheStockCode(stockCode);
         try {
-            String json = objectMapper.writeValueAsString(new SentimentDataCache<>(data, stockCode));
-            redisTemplate.opsForValue().set(prefix + stockCode, json, Expiration.from(ttl));
+            String json = objectMapper.writeValueAsString(new SentimentDataCache<>(data, cacheCode));
+            redisTemplate.opsForValue().set(prefix + cacheCode, json, Expiration.from(ttl));
             return true;
         } catch (Exception ex) {
-            log.warn("sentiment_cache_write_failed key={} message={}", prefix + stockCode, ex.getMessage());
+            log.warn("sentiment_cache_write_failed key={} message={}", prefix + cacheCode, ex.getMessage());
             return false;
         }
     }

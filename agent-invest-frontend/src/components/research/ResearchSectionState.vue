@@ -1,6 +1,6 @@
 <template>
   <div class="research-section-state" :data-state="viewState">
-    <div v-if="viewState === 'idle' || viewState === 'loading'" class="state-placeholder">
+    <div v-if="!showWhileLoading && (viewState === 'idle' || viewState === 'loading')" class="state-placeholder">
       <el-skeleton :rows="3" animated />
     </div>
     <div v-else-if="viewState === 'empty'" class="state-placeholder">
@@ -20,14 +20,18 @@
       <el-alert
         v-if="viewState === 'degraded'"
         class="degraded-alert"
-        title="部分数据源暂时不可用，以下内容为可用数据"
+        :title="degradedMessage"
         type="warning"
         show-icon
         :closable="false"
       />
-      <div v-if="viewState === 'refreshing'" class="refreshing-tip">
-        <Icon icon="mdi:loading" class="spin" />
-        正在更新
+      <div v-if="sectionTitle || viewState === 'refreshing'" class="section-toolbar">
+        <span v-if="sectionTitle" class="section-title">{{ sectionTitle }}</span>
+        <span v-if="viewState === 'refreshing'" class="refreshing-tip" role="status">
+          <el-icon class="is-loading" :size="14" aria-hidden="true"><Loading /></el-icon>
+          正在更新
+        </span>
+        <el-button v-else link size="small" @click="$emit('retry')">刷新</el-button>
       </div>
       <slot />
       <div v-if="sources.length" class="source-list">
@@ -41,11 +45,13 @@
 
 <script setup>
 import { computed } from 'vue'
-import { Icon } from '@iconify/vue'
+import { Loading } from '@element-plus/icons-vue'
 import { resolveResearchSectionState } from '@/utils/researchWorkbench'
 
 const props = defineProps({
   state: { type: Object, default: () => ({ status: 'idle' }) },
+  showWhileLoading: { type: Boolean, default: false },
+  sectionTitle: { type: String, default: '' },
   emptyText: { type: String, default: '暂无数据' }
 })
 
@@ -53,6 +59,13 @@ defineEmits(['retry'])
 
 const viewState = computed(() => resolveResearchSectionState(props.state))
 const sources = computed(() => Array.isArray(props.state?.sources) ? props.state.sources : [])
+const degradedMessage = computed(() => {
+  const cached = sources.value.find(source => source.stale && source.fetchedAt)
+  if (!cached) return '部分数据源暂时不可用，以下内容为可用数据'
+  const time = new Date(cached.fetchedAt).toLocaleString('zh-CN', { hour12: false })
+  const subject = cached.name === 'concepts-cache' ? '概念板块' : ''
+  return `${subject}更新失败，当前显示 ${time} 采集的缓存数据`
+})
 const errorMessage = computed(() => props.state?.errorMessage || '')
 
 const sourceLabel = source => {
@@ -74,15 +87,16 @@ const sourceLabel = source => {
 }
 .state-placeholder :deep(.el-button) { align-self: center; }
 .degraded-alert { margin-bottom: 10px; }
-.refreshing-tip {
+.section-toolbar {
   display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 4px;
   margin-bottom: 8px;
   color: var(--text-secondary);
   font-size: 12px;
 }
-.spin { animation: spin 1s linear infinite; }
+.section-title { font-weight: 600; }
+.refreshing-tip { display: flex; align-items: center; gap: 4px; }
 .source-list {
   display: flex;
   flex-wrap: wrap;
@@ -96,5 +110,4 @@ const sourceLabel = source => {
   border-radius: 6px;
   background: var(--bg-tertiary);
 }
-@keyframes spin { to { transform: rotate(360deg); } }
 </style>

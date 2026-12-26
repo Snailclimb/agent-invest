@@ -11,6 +11,12 @@ class VerificationResultTest {
     private static final BigDecimal ENTRY = new BigDecimal("100.0000");
 
     @Test
+    void unknownDirectionCannotBeScoredAsAMiss() {
+        assertThrows(IllegalArgumentException.class, () -> VerificationResult.calculate(
+                "UNKNOWN", ENTRY, null, null, ENTRY, ENTRY, ENTRY, 3));
+    }
+
+    @Test
     void bullish_directionHit_whenPositiveReturn() {
         VerificationResult r = VerificationResult.calculate(
                 "BULLISH", ENTRY, bd("110"), bd("95"),

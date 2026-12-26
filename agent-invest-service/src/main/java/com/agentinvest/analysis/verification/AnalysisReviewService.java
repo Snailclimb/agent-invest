@@ -75,7 +75,7 @@ public class AnalysisReviewService {
 
         String stockName = verdicts.isEmpty() ? "" : verdicts.getFirst().getStockName();
         List<AnalysisVerdictEntity> validVerdicts = verdicts.stream()
-                .filter(v -> !VerdictExtractionResult.STATUS_FAILED.equals(v.getExtractionStatus()))
+                .filter(v -> VerdictContract.hasExplicitStance(v.getExtractionStatus(), v.getStance()))
                 .toList();
         AnalysisReviewSummaryVO summary = buildSummary(validVerdicts, verificationMap);
         AnalysisReviewDistributionVO distributions = buildDistributions(validVerdicts, verificationMap);
@@ -142,7 +142,8 @@ public class AnalysisReviewService {
                     """, normalizedStatus);
             return;
         }
-        wrapper.apply("""
+        wrapper.eq(AnalysisVerdictEntity::getExtractionStatus, VerdictExtractionResult.STATUS_SUCCESS)
+                .apply("""
                 EXISTS (
                     SELECT 1 FROM analysis_verification verification
                     WHERE verification.verdict_id = analysis_verdict.id
@@ -231,7 +232,7 @@ public class AnalysisReviewService {
                     .judgeDecision(extractJudgeDecision(v))
                     .evidenceCoverage(extractEvidenceCoverage(v));
 
-            if (ve != null) {
+            if (ve != null && VerdictContract.hasExplicitStance(v.getExtractionStatus(), v.getStance())) {
                 builder.verificationStatus(ve.getStatus())
                         .verifiedAt(ve.getVerifiedAt() != null ? ve.getVerifiedAt().format(DATETIME_FMT) : null)
                         .closePrice(ve.getClosePrice())

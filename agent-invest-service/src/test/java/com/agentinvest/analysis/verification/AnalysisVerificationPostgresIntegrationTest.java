@@ -76,7 +76,7 @@ class AnalysisVerificationPostgresIntegrationTest {
                     stock_name VARCHAR(50), strategy_id BIGINT, analysis_mode VARCHAR(20), stance VARCHAR(20),
                     action VARCHAR(20), confidence NUMERIC, horizon_days INT, entry_price NUMERIC,
                     target_price NUMERIC, stop_loss_price NUMERIC, core_thesis TEXT, risk_points JSONB,
-                    watch_points JSONB, data_snapshot JSONB, extraction_status VARCHAR(20), extraction_error TEXT,
+                    watch_points JSONB, data_snapshot JSONB, extraction_status VARCHAR(20) NOT NULL DEFAULT 'SUCCESS', extraction_error TEXT,
                     created_at TIMESTAMP
                 )
                 """);
@@ -93,10 +93,39 @@ class AnalysisVerificationPostgresIntegrationTest {
     }
 
     @Test
+    void inferredPredictionsAreHiddenFromHistoryRetryAndHitRate() {
+        jdbc.update("""
+                INSERT INTO analysis_verdict (id, session_id, user_id, stock_code, stance, extraction_status)
+                VALUES (1, 'explicit', 7, 'sh600519', 'NEUTRAL', 'SUCCESS'),
+                       (2, 'inferred', 7, 'sh600519', 'NEUTRAL', 'PARTIAL'),
+                       (3, 'missing', 7, 'sh600519', 'UNKNOWN', 'FAILED')
+                """);
+        jdbc.update("""
+                INSERT INTO analysis_verification (verdict_id, session_id, user_id, stock_code, status, direction_hit, score)
+                VALUES (1, 'explicit', 7, 'sh600519', 'VERIFIED', false, 30),
+                       (2, 'inferred', 7, 'sh600519', 'VERIFIED', true, 80),
+                       (3, 'missing', 7, 'sh600519', 'SKIPPED', NULL, NULL)
+                """);
+
+        var summary = service.getSummary(7L, "sh600519", null);
+        assertThat(summary.getTotal()).isOne();
+        assertThat(summary.getVerified()).isOne();
+        assertThat(summary.getDirectionHitRate()).isZero();
+        assertThat(summary.getAvgScore()).isEqualByComparingTo("30");
+        assertThat(service.getBySessionId(7L, "explicit").getDirectionHit()).isFalse();
+        assertThat(service.getSessionResult(7L, "inferred").get("verification")).isNull();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.retrySession(7L, "missing", new VerificationRunControl()))
+                .isInstanceOf(com.agentinvest.common.exception.BusinessException.class);
+        verifyNoInteractions(market);
+    }
+
+    @Test
     void calculationClearsOldNumbersPersistsMetadataAndNeverRewritesVerifiedHistory() {
         jdbc.update("""
                 INSERT INTO analysis_verdict (id, session_id, user_id, stock_code, stance, horizon_days, entry_price, created_at)
-                VALUES (1, 'pending', 7, 'sh600519', 'BULLISH', 2, 10, '2026-01-05 12:00:00')
+                VALUES (1, 'pending', 7, 'sh600519', 'BULLISH', 2, 10, '2026-01-05 12:00:00'),
+                       (2, 'legacy', 7, 'sh600519', 'BULLISH', 2, 10, '2026-01-05 12:00:00')
                 """);
         jdbc.update("""
                 INSERT INTO analysis_verification (id, verdict_id, session_id, user_id, stock_code, status,

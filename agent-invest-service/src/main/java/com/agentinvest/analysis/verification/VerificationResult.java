@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 @Data
@@ -39,15 +40,15 @@ public class VerificationResult {
         if (entryPrice == null || entryPrice.compareTo(BigDecimal.ZERO) == 0) {
             throw new IllegalArgumentException("entryPrice must not be null or zero");
         }
-        if (stance == null || stance.isBlank()) {
-            throw new IllegalArgumentException("stance must not be null or blank");
+        if (!VerdictContract.isValidStance(stance)) {
+            throw new IllegalArgumentException("stance must be BULLISH, BEARISH or NEUTRAL");
         }
 
         BigDecimal returnPct = closePrice.subtract(entryPrice)
                 .divide(entryPrice, 4, RoundingMode.HALF_UP)
                 .multiply(BigDecimal.valueOf(100));
 
-        String normalizedStance = stance.toUpperCase();
+        String normalizedStance = stance.toUpperCase(Locale.ROOT);
         boolean directionHit = checkDirectionHit(normalizedStance, returnPct, neutralThresholdPct);
         Boolean targetHit = checkTargetHit(normalizedStance, targetPrice, maxPrice, minPrice);
         Boolean stopLossHit = checkStopLossHit(normalizedStance, stopLossPrice, maxPrice, minPrice);

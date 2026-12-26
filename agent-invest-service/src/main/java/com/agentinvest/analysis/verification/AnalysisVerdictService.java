@@ -51,10 +51,9 @@ public class AnalysisVerdictService {
         AgentOutput pmOutput = context.getAgentOutputs().get(AgentRole.PORTFOLIO_MANAGER);
 
         String fullOutput = pmOutput != null ? pmOutput.getFullOutput() : null;
-        String fallbackStance = pmOutput != null ? pmOutput.getStance() : null;
-        String fallbackCoreThesis = pmOutput != null ? pmOutput.getCoreThesis() : null;
+        String coreThesis = pmOutput != null ? pmOutput.getCoreThesis() : null;
 
-        VerdictExtractionResult extraction = extractor.extract(fullOutput, fallbackStance, fallbackCoreThesis);
+        VerdictExtractionResult extraction = extractor.extract(fullOutput, coreThesis);
 
         BigDecimal entryPrice = qualityEvaluator.referencePrice(context);
         AnalysisQualityVO quality = qualityEvaluator.evaluate(context, extraction, entryPrice);
@@ -71,7 +70,7 @@ public class AnalysisVerdictService {
 
         logExtractionResult(context, extraction);
         return Boolean.TRUE.equals(inserted)
-                && VerdictExtractionResult.STATUS_SUCCESS.equals(extraction.getStatus())
+                && VerdictContract.hasExplicitStance(extraction.getStatus(), extraction.getStance())
                 && "MATCHED".equals(quality.status());
     }
 
@@ -116,7 +115,7 @@ public class AnalysisVerdictService {
             throw new IllegalStateException("观点未成功保存");
         }
 
-        if (entryPrice != null && !VerdictExtractionResult.STATUS_FAILED.equals(extraction.getStatus())
+        if (entryPrice != null && VerdictContract.hasExplicitStance(extraction.getStatus(), extraction.getStance())
                 && !"CONFLICT".equals(AnalysisQualityVO.fromSnapshot(dataSnapshot).status())) {
             int horizonDays = extraction.getHorizonDays() != null
                     ? extraction.getHorizonDays() : VerdictContract.DEFAULT_HORIZON_DAYS;

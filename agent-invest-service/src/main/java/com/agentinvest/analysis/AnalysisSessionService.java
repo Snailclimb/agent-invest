@@ -8,6 +8,7 @@ import com.agentinvest.agent.core.model.debate.DebateRound;
 import com.agentinvest.analysis.entity.AnalysisSessionEntity;
 import com.agentinvest.analysis.mapper.AnalysisSessionMapper;
 import com.agentinvest.analysis.verification.AnalysisVerdictService;
+import com.agentinvest.analysis.verification.VerdictContract;
 import com.agentinvest.analysis.verification.vo.AnalysisQualityVO;
 import com.agentinvest.analysis.verification.vo.AnalysisVerificationFailureReason;
 import com.agentinvest.analysis.verification.vo.AnalysisVerificationFailureDiagnosticsVO;
@@ -334,7 +335,9 @@ public class AnalysisSessionService extends ServiceImpl<AnalysisSessionMapper, A
         List<String> sessionIds = result.getRecords().stream()
                 .map(AnalysisSessionEntity::getId).toList();
         Map<String, AnalysisVerdictEntity> verdictMap = batchLoadVerdicts(sessionIds);
-        Map<String, AnalysisVerificationEntity> verificationMap = batchLoadVerifications(sessionIds);
+        Map<String, AnalysisVerificationEntity> verificationMap = batchLoadVerifications(verdictMap.values().stream()
+                .filter(v -> VerdictContract.hasExplicitStance(v.getExtractionStatus(), v.getStance()))
+                .map(AnalysisVerdictEntity::getSessionId).toList());
 
         return PageResult.of(
                 pageNum,

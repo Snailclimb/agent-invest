@@ -99,7 +99,7 @@ class AnalysisVerificationRunSafetyTest {
     }
 
     private AnalysisVerdictEntity verdict(long id, String stock) {
-        return AnalysisVerdictEntity.builder().id(id).stockCode(stock).horizonDays(1).stance("BULLISH")
+        return AnalysisVerdictEntity.builder().id(id).stockCode(stock).horizonDays(1).extractionStatus("SUCCESS").stance("BULLISH")
                 .entryPrice(BigDecimal.TEN).createdAt(LocalDateTime.of(2026, 1, 5, 12, 0)).build();
     }
 

@@ -208,8 +208,13 @@ public class MarketDataService {
         return aStockDataClient.getCapabilitySnapshot(stockCode);
     }
 
+    /** 工作台需要单独记录补查结果，因此只取爬虫的首次结果，不在门面内再次补查。 */
+    public DataResult<StockBasicInfo> getPrimaryStockBasicInfo(String stockCode) {
+        return aStockDataClient.getStockBasicInfo(stockCode);
+    }
+
     public DataResult<StockBasicInfo> getStockBasicInfo(String stockCode) {
-        DataResult<StockBasicInfo> primary = aStockDataClient.getStockBasicInfo(stockCode);
+        DataResult<StockBasicInfo> primary = getPrimaryStockBasicInfo(stockCode);
         if (!shouldEnrichStockBasicInfo(primary)) {
             return primary;
         }

@@ -19,7 +19,20 @@ strategyApi.list = async () => ({ data: [{ id: 1, name: '模拟流水线', analy
 marketApi.getQuote = async code => ({ data: quote(code) })
 marketApi.getQuotes = async codes => ({ data: codes.map(quote) })
 marketApi.getKLineResult = async () => ({ data: { outcome: 'fresh', stale: false, source: 'fixture', data: Array.from({ length: 50 }, (_, i) => ({ date: new Date(Date.UTC(2026, 6, 1 + i)).toISOString().slice(0, 10), open: 10, high: 12, low: 9, close: 10 + i / 100, volume: 1000 })) } })
-marketApi.getResearchSnapshot = async (stockCode, section) => ({ data: { stockCode, sections: { [section]: { status: 'EMPTY', data: null } } } })
+let holdFundFlow = false
+let resolveFundFlow
+marketApi.getResearchSnapshot = async (stockCode, section) => {
+  if (section !== 'fund-flow') {
+    return { data: { stockCode, sections: { [section]: { status: 'EMPTY', data: null } } } }
+  }
+  // 让测试控制返回时机，确保切股时旧图表确实被加载占位替换。
+  if (holdFundFlow) await new Promise(resolve => { resolveFundFlow = resolve })
+  const daily = [
+    { time: '2026-07-09', mainNet: 200, largeNet: 60 },
+    { time: '2026-07-10', mainNet: stockCode === '600000' ? 350 : -150, largeNet: 80 }
+  ]
+  return { data: { stockCode, sections: { [section]: { status: 'SUCCESS', data: { daily } } } } }
+}
 let stream, starts = 0, streams = 0, closed = 0
 const historyWaiters = new Map(), historySlow = new Set()
 analysisApi.listHistory = async ({ stockCode }) => historySlow.has(stockCode) ? new Promise(resolve => historyWaiters.set(stockCode, resolve)) : ({ data: { list: [] } })
@@ -32,6 +45,8 @@ class FixtureEventSource {
 window.EventSource = FixtureEventSource
 const router = createRouter({ history: createWebHashHistory(), routes: [{ path: '/research', component: Analysis }, { path: '/', redirect: '/research?stockCode=sh600000&stockName=样本 A' }] })
 window.researchPageFixture = {
+  holdFundFlow: enabled => { holdFundFlow = enabled },
+  resolveFundFlow: () => { resolveFundFlow(); resolveFundFlow = null },
   stats: () => ({ starts, streams, closed, stock: router.currentRoute.value.query.stockCode }),
   switchStock: stockCode => router.push({ path: '/research', query: { stockCode, stockName: stockCode === 'sh600000' ? '样本 A' : '样本 B' } }),
   event: (name, data = {}) => stream?.handlers[name]?.({ data: JSON.stringify(data) }),

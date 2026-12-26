@@ -3,6 +3,7 @@ package com.agentinvest.analysis.verification;
 import com.agentinvest.agent.core.model.AgentOutput;
 import com.agentinvest.agent.core.model.AgentRole;
 import com.agentinvest.analysis.verification.entity.AnalysisVerdictEntity;
+import com.agentinvest.analysis.verification.entity.AnalysisVerificationEntity;
 import com.agentinvest.analysis.verification.mapper.AnalysisVerdictMapper;
 import com.agentinvest.analysis.verification.mapper.AnalysisVerificationMapper;
 import com.agentinvest.analysis.verification.vo.AnalysisQualityVO;
@@ -22,8 +23,55 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 class AnalysisVerdictServiceTest {
-    @Test
-    void conflictingOutputIsArchivedWithoutActionConfidenceOrVerificationTask() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            建议先观察 | NEUTRAL | false
+            看多理由不足，暂不买入 | BULLISH | false
+            <verdict_json>{bad json}</verdict_json> | BEARISH | false
+            <verdict_json>{"action":"WATCH","entryPrice":94.77}</verdict_json> | NEUTRAL | false
+            <verdict_json>{"stance":"UNKNOWN","action":"BUY","entryPrice":94.77}</verdict_json> | BULLISH | false
+            <verdict_json>{"stance":"NEUTRAL","action":"WATCH","entryPrice":94.77}</verdict_json> | BULLISH | true
+            """)
+    void onlyExplicitPredictionsCanBeVerifiedOrRemembered(String output, String inferredStance, boolean explicit) {
+        var verdicts = mock(AnalysisVerdictMapper.class);
+        var verifications = mock(AnalysisVerificationMapper.class);
+        var transaction = mock(TransactionTemplate.class);
+        doAnswer(inv -> ((TransactionCallback<?>) inv.getArgument(0)).doInTransaction(mock(TransactionStatus.class)))
+                .when(transaction).execute(any());
+        org.mockito.Mockito.when(verdicts.insert(any(AnalysisVerdictEntity.class))).thenReturn(1);
+        var service = new AnalysisVerdictService(verdicts, verifications, new AnalysisQualityEvaluator(),
+                new AnalysisVerdictExtractor(), new JudgeDecisionExtractor(), transaction);
+        var context = AnalysisQualityEvaluatorTest.context();
+        context.setSessionId("explicit-stance");
+        context.setAgentOutputs(Map.of(AgentRole.PORTFOLIO_MANAGER, AgentOutput.builder()
+                .fullOutput(output).stance(inferredStance).coreThesis("保留原文摘要").build()));
+
+        boolean memoryEligible = service.captureVerdict(context);
+
+        var captor = ArgumentCaptor.forClass(AnalysisVerdictEntity.class);
+        verify(verdicts).insert(captor.capture());
+        var verdict = captor.getValue();
+        assertThat(verdict.getCoreThesis()).isEqualTo("保留原文摘要");
+        assertThat(verdict.getEntryPrice()).isEqualByComparingTo("94.77");
+        assertThat(memoryEligible).isEqualTo(explicit);
+        if (explicit) {
+            assertThat(verdict.getExtractionStatus()).isEqualTo("SUCCESS");
+            assertThat(verdict.getStance()).isEqualTo("NEUTRAL");
+            assertThat(verdict.getAction()).isEqualTo("WATCH");
+            verify(verifications).insert(any(AnalysisVerificationEntity.class));
+        } else {
+            verifyNoInteractions(verifications);
+            assertThat(verdict.getExtractionStatus()).isEqualTo("FAILED");
+            assertThat(verdict.getExtractionError()).isNotBlank();
+            assertThat(verdict.getStance()).isEqualTo("UNKNOWN");
+            assertThat(verdict.getAction()).isNull();
+            assertThat(verdict.getConfidence()).isNull();
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void conflictingOutputIsArchivedWithoutActionConfidenceOrVerificationTask(boolean explicit) {
         var verdicts = mock(AnalysisVerdictMapper.class);
         var verifications = mock(AnalysisVerificationMapper.class);
         var transaction = mock(TransactionTemplate.class);
@@ -36,8 +84,9 @@ class AnalysisVerdictServiceTest {
                 new AnalysisVerdictExtractor(), mock(JudgeDecisionExtractor.class), transaction);
         var context = AnalysisQualityEvaluatorTest.context();
         context.setSessionId("quality-test");
+        String stanceField = explicit ? "\"stance\":\"BULLISH\"," : "";
         context.setAgentOutputs(Map.of(AgentRole.PORTFOLIO_MANAGER, AgentOutput.builder()
-                .fullOutput("原文保留<verdict_json>{\"stance\":\"BULLISH\",\"action\":\"BUY\",\"confidence\":95,\"entryPrice\":80}</verdict_json>")
+                .fullOutput("原文保留<verdict_json>{" + stanceField + "\"action\":\"BUY\",\"confidence\":95,\"entryPrice\":80}</verdict_json>")
                 .build()));
         boolean memoryEligible = service.captureVerdict(context);
         var captor = ArgumentCaptor.forClass(AnalysisVerdictEntity.class);
@@ -51,8 +100,14 @@ class AnalysisVerdictServiceTest {
         var quality = AnalysisQualityVO.fromSnapshot(captor.getValue().getDataSnapshot());
         assertThat(quality.status()).isEqualTo("CONFLICT");
         assertThat(memoryEligible).isFalse();
-        assertThat(quality.modelAction()).isEqualTo("BUY");
-        assertThat(quality.modelConfidence()).isEqualByComparingTo("95");
+        if (explicit) {
+            assertThat(quality.modelAction()).isEqualTo("BUY");
+            assertThat(quality.modelConfidence()).isEqualByComparingTo("95");
+        } else {
+            assertThat(captor.getValue().getExtractionStatus()).isEqualTo("FAILED");
+            assertThat(quality.modelAction()).isNull();
+            assertThat(quality.modelConfidence()).isNull();
+        }
         verifyNoInteractions(verifications);
         assertThat(context.getAgentOutputs().get(AgentRole.PORTFOLIO_MANAGER).getFullOutput()).startsWith("原文保留");
     }
@@ -111,7 +166,7 @@ class AnalysisVerdictServiceTest {
             assertThat(entity.getConfidence()).isNull();
         }
         if (createsVerification) {
-            verify(verifications).insert(any(com.agentinvest.analysis.verification.entity.AnalysisVerificationEntity.class));
+            verify(verifications).insert(any(AnalysisVerificationEntity.class));
         } else {
             assertThat(entity.getEntryPrice()).isNull();
             verifyNoInteractions(verifications);
@@ -129,7 +184,7 @@ class AnalysisVerdictServiceTest {
         var evaluator = mock(AnalysisQualityEvaluator.class);
         var extraction = VerdictExtractionResult.builder().status(extractionStatus).stance("NEUTRAL").build();
         var extractor = mock(AnalysisVerdictExtractor.class);
-        org.mockito.Mockito.when(extractor.extract(any(), any(), any())).thenReturn(extraction);
+        org.mockito.Mockito.when(extractor.extract(any(), any())).thenReturn(extraction);
         var quality = new AnalysisQualityVO(qualityStatus, java.util.List.of(), java.util.List.of(), null, null,
                 "MATCHED".equals(qualityStatus));
         org.mockito.Mockito.when(evaluator.evaluate(any(), any(), any())).thenReturn(quality);

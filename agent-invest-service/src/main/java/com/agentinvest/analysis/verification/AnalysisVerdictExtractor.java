@@ -1,41 +1,45 @@
 package com.agentinvest.analysis.verification;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Component
 public class AnalysisVerdictExtractor {
 
-    private static final Logger log = LoggerFactory.getLogger(AnalysisVerdictExtractor.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
-    public VerdictExtractionResult extract(String fullOutput, String fallbackStance, String fallbackCoreThesis) {
+    /** 只接受投资经理在结构化观点中明确给出的方向，不能用正文关键词或操作建议补全。 */
+    public VerdictExtractionResult extract(String fullOutput, String coreThesis) {
         if (fullOutput == null || fullOutput.isBlank()) {
-            return buildFailed("fullOutput is empty", fallbackStance, fallbackCoreThesis);
+            return buildFailed("投资经理未输出报告", coreThesis);
         }
 
         String jsonStr = extractVerdictJson(fullOutput);
         if (jsonStr == null) {
-            return buildPartial(fallbackStance, fallbackCoreThesis, "verdict_json tag not found");
+            return buildFailed("报告中缺少完整的 verdict_json 标签或存在多份观点", coreThesis);
         }
 
         Map<String, Object> fields;
         try {
             fields = MAPPER.readValue(jsonStr, new TypeReference<>() {});
-        } catch (Exception e) {
-            return buildPartial(fallbackStance, fallbackCoreThesis, "JSON parse error: " + e.getMessage());
+        } catch (JsonProcessingException e) {
+            return buildFailed("verdict_json 格式错误或含重复字段", coreThesis);
         }
 
-        if (fields == null) return buildFailed("verdict_json is null", fallbackStance, fallbackCoreThesis);
-        return buildFromFields(fields, fallbackStance, fallbackCoreThesis);
+        if (fields == null) return buildFailed("verdict_json 为空", coreThesis);
+        return buildFromFields(fields, coreThesis);
     }
 
     String extractVerdictJson(String fullOutput) {
@@ -45,30 +49,35 @@ public class AnalysisVerdictExtractor {
         }
         start += "<verdict_json>".length();
         int end = fullOutput.indexOf("</verdict_json>", start);
-        if (end < 0) {
+        if (end < 0 || fullOutput.indexOf("<verdict_json>", start) >= 0) {
             return null;
         }
         return fullOutput.substring(start, end).trim();
     }
 
-    private VerdictExtractionResult buildFromFields(Map<String, Object> fields, String fallbackStance, String fallbackCoreThesis) {
-        String stance = resolveStance(fields, fallbackStance);
+    private VerdictExtractionResult buildFromFields(Map<String, Object> fields, String coreThesis) {
+        String stance = fields.get("stance") instanceof String value ? normalizeStance(value) : null;
+        BigDecimal entryPrice = toBigDecimal(fields.get("entryPrice"));
+        List<?> quoteFacts = fields.get("quoteFacts") instanceof List<?> facts ? facts
+                : fields.containsKey("quoteFacts") ? List.of(Map.of("invalid", true)) : List.of();
         if (stance == null) {
-            return buildFailed("invalid stance and no fallback", null, fallbackCoreThesis);
+            // 方向缺失时仍核对已声明的报价，避免把价格冲突误报成信息不全。
+            var failed = buildFailed("verdict_json 中缺少有效的 stance 方向", coreThesis);
+            failed.setEntryPrice(entryPrice);
+            failed.setQuoteFacts(quoteFacts);
+            return failed;
         }
 
         String action = resolveAction(fields);
         BigDecimal confidence = resolveConfidence(fields);
         Integer horizonDays = resolveHorizonDays(fields);
-        BigDecimal entryPrice = toBigDecimal(fields.get("entryPrice"));
         BigDecimal targetPrice = toBigDecimal(fields.get("targetPrice"));
         BigDecimal stopLossPrice = toBigDecimal(fields.get("stopLossPrice"));
         List<String> riskPoints = truncatePoints(toStringList(fields.get("riskPoints")));
         List<String> watchPoints = truncatePoints(toStringList(fields.get("watchPoints")));
 
         return VerdictExtractionResult.builder()
-                .quoteFacts(fields.get("quoteFacts") instanceof List<?> facts ? facts
-                        : fields.containsKey("quoteFacts") ? List.of(Map.of("invalid", true)) : List.of())
+                .quoteFacts(quoteFacts)
                 .status(VerdictExtractionResult.STATUS_SUCCESS)
                 .stance(stance)
                 .action(action)
@@ -77,33 +86,18 @@ public class AnalysisVerdictExtractor {
                 .entryPrice(entryPrice)
                 .targetPrice(targetPrice)
                 .stopLossPrice(stopLossPrice)
-                .coreThesis(fallbackCoreThesis)
+                .coreThesis(coreThesis)
                 .riskPoints(riskPoints)
                 .watchPoints(watchPoints)
                 .build();
     }
 
-    private String resolveStance(Map<String, Object> fields, String fallbackStance) {
-        Object val = fields.get("stance");
-        if (val instanceof String s) {
-            String normalized = normalizeStance(s);
-            if (normalized != null) {
-                return normalized;
-            }
-        }
-        String normalizedFallback = normalizeStance(fallbackStance);
-        if (normalizedFallback != null) {
-            return normalizedFallback;
-        }
-        return null;
-    }
-
     private String normalizeStance(String stance) {
-        if (stance == null || stance.isBlank()) {
+        if (stance.isBlank()) {
             return null;
         }
         String normalized = stance.trim()
-                .toUpperCase()
+                .toUpperCase(Locale.ROOT)
                 .replace('-', '_')
                 .replace(' ', '_');
         if (VerdictContract.isValidStance(normalized)) {
@@ -121,7 +115,7 @@ public class AnalysisVerdictExtractor {
     private String resolveAction(Map<String, Object> fields) {
         Object val = fields.get("action");
         if (val instanceof String s && VerdictContract.isValidAction(s)) {
-            return s.toUpperCase();
+            return s.toUpperCase(Locale.ROOT);
         }
         return null;
     }
@@ -151,25 +145,7 @@ public class AnalysisVerdictExtractor {
         return Math.clamp(days, VerdictContract.MIN_HORIZON_DAYS, VerdictContract.MAX_HORIZON_DAYS);
     }
 
-    private VerdictExtractionResult buildPartial(String fallbackStance, String fallbackCoreThesis, String error) {
-        String stance = normalizeStance(fallbackStance);
-        if (stance == null) {
-            return buildFailed(error, fallbackStance, fallbackCoreThesis);
-        }
-        return VerdictExtractionResult.builder()
-                .status(VerdictExtractionResult.STATUS_PARTIAL)
-                .errorMessage(error)
-                .stance(stance)
-                .action(VerdictContract.DEFAULT_ACTION)
-                .confidence(VerdictContract.DEFAULT_CONFIDENCE)
-                .horizonDays(VerdictContract.DEFAULT_HORIZON_DAYS)
-                .coreThesis(fallbackCoreThesis)
-                .riskPoints(Collections.emptyList())
-                .watchPoints(Collections.emptyList())
-                .build();
-    }
-
-    private VerdictExtractionResult buildFailed(String error, String fallbackStance, String fallbackCoreThesis) {
+    private VerdictExtractionResult buildFailed(String error, String coreThesis) {
         return VerdictExtractionResult.builder()
                 .status(VerdictExtractionResult.STATUS_FAILED)
                 .errorMessage(error)
@@ -177,7 +153,7 @@ public class AnalysisVerdictExtractor {
                 .action(null)
                 .confidence(null)
                 .horizonDays(VerdictContract.DEFAULT_HORIZON_DAYS)
-                .coreThesis(fallbackCoreThesis)
+                .coreThesis(coreThesis)
                 .riskPoints(Collections.emptyList())
                 .watchPoints(Collections.emptyList())
                 .build();

@@ -19,6 +19,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -59,6 +61,53 @@ class SentimentPrefetchTest {
                 .isEqualTo(new SentimentPrefetchResult(SourceStatus.CACHED, SourceStatus.CACHED));
         verify(research).getResearchReports(anyString(), anyInt(), anyInt());
         verify(guba).getPostList(anyString(), anyInt(), anyInt());
+    }
+
+    @Test
+    void prefixedPrewarmAndBareAgentCodeReuseCacheWithoutMergingDifferentMarkets() throws Exception {
+        service.prefetchData("sh601966");
+        assertThat(service.isCacheFresh("601966")).isTrue();
+        service.getResearchReports("601966");
+        service.getGubaPosts("601966");
+        verify(research).getResearchReports(anyString(), anyInt(), anyInt());
+        verify(guba).getPostList(anyString(), anyInt(), anyInt());
+
+        service.prefetchData("000001");
+        assertThat(service.isCacheFresh("sz000001")).isTrue();
+        assertThat(service.isCacheFresh("sh000001")).isFalse();
+    }
+
+    @Test
+    void prewarmAndForegroundShareOneFairCommentPermitByDefault() throws Exception {
+        var permits = (Semaphore) ReflectionTestUtils.getField(service, "commentPermits");
+        assertThat(permits.isFair()).isTrue();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(guba.getPostList(anyString(), anyInt(), anyInt())).thenAnswer(inv -> {
+            var post = new GubaPost();
+            post.setPostId(inv.getArgument(0, String.class));
+            post.setReadCount(20000);
+            return List.of(post);
+        });
+        when(guba.getComments(anyString(), anyInt(), anyInt())).thenAnswer(inv -> {
+            entered.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return List.of();
+        });
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var prewarm = executor.submit(() -> service.prefetchData("sh601966"));
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+            var foreground = executor.submit(() -> service.getGubaPosts("600519"));
+            try {
+                await().atMost(Duration.ofSeconds(2)).until(permits::hasQueuedThreads);
+                verify(guba, never()).getComments(eq("600519"), anyInt(), anyInt());
+            } finally {
+                release.countDown();
+            }
+            assertThat(prewarm.get(3, TimeUnit.SECONDS).guba()).isEqualTo(SourceStatus.FETCHED);
+            assertThat(foreground.get(3, TimeUnit.SECONDS)).hasSize(1);
+            verify(guba).getComments(eq("600519"), anyInt(), anyInt());
+        }
     }
 
     @Test

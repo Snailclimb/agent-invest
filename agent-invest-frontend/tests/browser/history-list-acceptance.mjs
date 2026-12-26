@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { loadEnv } from 'vite'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const base = process.env.FRONTEND_URL || 'http://127.0.0.1:3000'
+const local = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname)
+const login = local ? loadEnv('development', join(import.meta.dirname, '../..'), 'LOCAL_LOGIN_') : {}
 const out = process.env.SCREENSHOT_DIR
 if (out) await mkdir(out, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome' })
@@ -16,8 +19,13 @@ try {
     page.on('requestfailed', r => errors.push(r.url()))
     page.on('response', r => { if (r.status() >= 400) errors.push(r.url()) })
     await page.goto(base + '/login')
-    assert.equal(await page.getByPlaceholder('请输入用户名').inputValue(), '')
-    assert.equal(await page.getByPlaceholder('请输入密码').inputValue(), '')
+    const username = await page.getByPlaceholder('请输入用户名').inputValue()
+    const password = await page.getByPlaceholder('请输入密码').inputValue()
+    if (username || password) {
+      assert.ok(local && await page.locator('script[src="/@vite/client"]').count(), '仅本地开发服务允许预填')
+      assert.ok(username && password && username === login.LOCAL_LOGIN_USERNAME && password === login.LOCAL_LOGIN_PASSWORD,
+        '预填内容必须与本地配置一致')
+    }
     if (out) await page.screenshot({ path: join(out, 'login-' + width + 'x' + height + '.png') })
     await page.addInitScript(() => localStorage.setItem('token', 'history-test-only'))
     const pending = []

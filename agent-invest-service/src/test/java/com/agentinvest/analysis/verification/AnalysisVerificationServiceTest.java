@@ -11,6 +11,7 @@ import com.stock.crawler.model.KLineData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import java.util.Map;
 import org.mockito.ArgumentCaptor;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AnalysisVerificationServiceTest {
@@ -59,6 +61,35 @@ class AnalysisVerificationServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"PARTIAL,NEUTRAL", "PARTIAL,BULLISH", "FAILED,BEARISH", "SUCCESS,UNKNOWN", "SUCCESS,NEUTRAL"})
+    void onlyExplicitNeutralPredictionCanHitOnFlatPrices(String extractionStatus, String stance) {
+        var date = LocalDate.of(2026, 1, 5);
+        var task = AnalysisVerificationEntity.builder().id(1L).verdictId(10L).status("PENDING")
+                .version(2L).verifyAt(date.plusDays(1).atStartOfDay()).entryPrice(BigDecimal.TEN).build();
+        var verdict = AnalysisVerdictEntity.builder().id(10L).stockCode("sh600519").horizonDays(1)
+                .createdAt(date.atStartOfDay()).extractionStatus(extractionStatus).stance(stance).build();
+        when(verificationMapper.selectList(any())).thenReturn(List.of(task));
+        when(verdictMapper.selectByIds(any())).thenReturn(List.of(verdict));
+        when(marketDataService.getUnadjustedKLineDataResult(anyString(), eq("day"), anyInt()))
+                .thenReturn(KLineQueryResult.fresh(List.of(kline(date.plusDays(1), "10", "10", "10")), "test"));
+
+        assertEquals(1, service.verifyDueItems(1, new VerificationRunControl()).processed());
+
+        verify(verificationMapper).updateResultIfCurrent(task, "PENDING", 2L);
+        if ("SUCCESS".equals(extractionStatus) && "NEUTRAL".equals(stance)) {
+            assertEquals("VERIFIED", task.getStatus());
+            assertEquals(Boolean.TRUE, task.getDirectionHit());
+            assertEquals(new BigDecimal("80.00"), task.getScore());
+        } else {
+            verifyNoInteractions(marketDataService);
+            assertEquals("SKIPPED", task.getStatus());
+            assertNotNull(task.getErrorMessage());
+            assertNull(task.getDirectionHit());
+            assertNull(task.getScore());
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"UNKNOWN", "QFQ"})
     void incompatibleStockBasisRemainsPendingWithoutPublishingReturn(String basis) {
         var date = LocalDate.now().minusDays(10);
@@ -66,7 +97,7 @@ class AnalysisVerificationServiceTest {
                 .userId(7L).stockCode("sh600519").status("PENDING")
                 .verifyAt(date.atStartOfDay()).entryPrice(BigDecimal.TEN).build();
         var verdict = AnalysisVerdictEntity.builder().id(30L).sessionId("basis").userId(7L)
-                .stockCode("sh600519").stance("BULLISH").horizonDays(1).entryPrice(BigDecimal.TEN)
+                .stockCode("sh600519").extractionStatus("SUCCESS").stance("BULLISH").horizonDays(1).entryPrice(BigDecimal.TEN)
                 .createdAt(date.atStartOfDay()).build();
         var row = kline(date.plusDays(1), "12", "12", "11");
         row.setAdjustment(com.stock.crawler.model.PriceAdjustment.valueOf(basis));
@@ -100,7 +131,7 @@ class AnalysisVerificationServiceTest {
                 .sessionId("session-verification")
                 .userId(7L)
                 .stockCode("sh600519")
-                .stance("BULLISH")
+                .extractionStatus("SUCCESS").stance("BULLISH")
                 .horizonDays(2)
                 .entryPrice(new BigDecimal("10.00"))
                 .createdAt(LocalDateTime.of(analysisDate, java.time.LocalTime.NOON))
@@ -148,7 +179,7 @@ class AnalysisVerificationServiceTest {
                 .entryPrice(new BigDecimal("10.00")).build();
         AnalysisVerdictEntity verdict = AnalysisVerdictEntity.builder()
                 .id(20L).sessionId("long-horizon").userId(7L).stockCode("sh600519")
-                .stance("BULLISH").horizonDays(20).entryPrice(new BigDecimal("10.00"))
+                .extractionStatus("SUCCESS").stance("BULLISH").horizonDays(20).entryPrice(new BigDecimal("10.00"))
                 .createdAt(analysisDate.atStartOfDay()).build();
         when(verificationMapper.selectList(any())).thenReturn(List.of(pending));
         when(verdictMapper.selectByIds(any())).thenReturn(List.of(verdict));
@@ -176,7 +207,7 @@ class AnalysisVerificationServiceTest {
                 .entryPrice(new BigDecimal("10.00")).build();
         AnalysisVerdictEntity verdict = AnalysisVerdictEntity.builder()
                 .id(30L).sessionId("rate-limited").userId(7L).stockCode("sz002034")
-                .stance("NEUTRAL").horizonDays(5).entryPrice(new BigDecimal("10.00"))
+                .extractionStatus("SUCCESS").stance("NEUTRAL").horizonDays(5).entryPrice(new BigDecimal("10.00"))
                 .createdAt(analysisDate.atStartOfDay()).build();
         when(verificationMapper.selectList(any())).thenReturn(List.of(pending));
         when(verdictMapper.selectByIds(any())).thenReturn(List.of(verdict));
@@ -234,7 +265,7 @@ class AnalysisVerificationServiceTest {
                 .build();
         AnalysisVerdictEntity verdict = AnalysisVerdictEntity.builder()
                 .id(50L).sessionId("provider-failure-expired").userId(7L).stockCode("sz002034")
-                .stance("NEUTRAL").horizonDays(5).entryPrice(new BigDecimal("10.00"))
+                .extractionStatus("SUCCESS").stance("NEUTRAL").horizonDays(5).entryPrice(new BigDecimal("10.00"))
                 .createdAt(analysisDate.atStartOfDay()).build();
         when(verificationMapper.selectList(any())).thenReturn(List.of(pending));
         when(verdictMapper.selectByIds(any())).thenReturn(List.of(verdict));
@@ -277,7 +308,7 @@ class AnalysisVerificationServiceTest {
                 .build();
         AnalysisVerdictEntity verdict = AnalysisVerdictEntity.builder()
                 .id(40L).sessionId("insufficient-expired").userId(7L).stockCode("sh600519")
-                .stance("BULLISH").horizonDays(20).entryPrice(new BigDecimal("10.00"))
+                .extractionStatus("SUCCESS").stance("BULLISH").horizonDays(20).entryPrice(new BigDecimal("10.00"))
                 .createdAt(analysisDate.atStartOfDay()).build();
         when(verificationMapper.selectList(any())).thenReturn(List.of(pending));
         when(verdictMapper.selectByIds(any())).thenReturn(List.of(verdict));
@@ -370,7 +401,7 @@ class AnalysisVerificationServiceTest {
                 .entryPrice(BigDecimal.TEN).benchmarkReturnPct(BigDecimal.ONE).excessReturnPct(BigDecimal.ONE)
                 .verifyAt(date.plusDays(2).atStartOfDay()).build();
         var verdict = AnalysisVerdictEntity.builder().id(90L).sessionId("alignment").userId(7L)
-                .stockCode("sh600519").stance("BULLISH").horizonDays(2).entryPrice(BigDecimal.TEN)
+                .stockCode("sh600519").extractionStatus("SUCCESS").stance("BULLISH").horizonDays(2).entryPrice(BigDecimal.TEN)
                 .dataSnapshot(snapshot).createdAt(date.atTime(12, 0)).build();
         when(verificationMapper.selectList(any())).thenReturn(List.of(pending));
         when(verdictMapper.selectByIds(any())).thenReturn(List.of(verdict));

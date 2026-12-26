@@ -34,7 +34,7 @@ class ResearchWorkbenchControllerTest {
         OffsetDateTime.parse("2026-07-11T10:30:00+08:00"),
         Map.of("quote", new ResearchSection(
             ResearchSectionStatus.SUCCESS, Map.of("price", 1500), List.of())));
-    when(service.getSnapshot("600519", Set.of(ResearchSectionType.QUOTE))).thenReturn(snapshot);
+    when(service.getSnapshot("600519", Set.of(ResearchSectionType.QUOTE), false, false)).thenReturn(snapshot);
 
     mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot"))
         .andExpect(status().isOk())
@@ -42,7 +42,33 @@ class ResearchWorkbenchControllerTest {
         .andExpect(jsonPath("$.data.status").value("FULL"))
         .andExpect(jsonPath("$.data.sections.quote.status").value("SUCCESS"));
 
-    verify(service).getSnapshot("600519", Set.of(ResearchSectionType.QUOTE));
+    verify(service).getSnapshot("600519", Set.of(ResearchSectionType.QUOTE), false, false);
+  }
+
+  @Test
+  void snapshot_passesExplicitRefreshToWorkbench() throws Exception {
+    StockResearchWorkbenchService service = mock(StockResearchWorkbenchService.class);
+    when(service.getSnapshot("600519", Set.of(ResearchSectionType.FINANCIALS), true, false))
+        .thenReturn(new ResearchSnapshot(
+            "sh600519", ResearchSnapshotStatus.FULL, OffsetDateTime.now(), Map.of()));
+
+    mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot")
+            .param("sections", "financials").param("refresh", "true"))
+        .andExpect(status().isOk());
+    verify(service).getSnapshot("600519", Set.of(ResearchSectionType.FINANCIALS), true, false);
+  }
+
+  @Test
+  void snapshot_passesOverviewBackgroundFlag() throws Exception {
+    StockResearchWorkbenchService service = mock(StockResearchWorkbenchService.class);
+    when(service.getSnapshot("600519", Set.of(ResearchSectionType.PROFILE), false, true))
+        .thenReturn(new ResearchSnapshot(
+            "sh600519", ResearchSnapshotStatus.FULL, OffsetDateTime.now(), Map.of()));
+
+    mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot")
+            .param("sections", "profile").param("background", "true"))
+        .andExpect(status().isOk());
+    verify(service).getSnapshot("600519", Set.of(ResearchSectionType.PROFILE), false, true);
   }
 
   @Test
@@ -65,13 +91,17 @@ class ResearchWorkbenchControllerTest {
   }
 
   @Test
-  void snapshot_acceptsEmptyDuplicateUppercaseAndAllSixSections() throws Exception {
+  void snapshot_acceptsEmptyDuplicateUppercaseAndAllSections() throws Exception {
     StockResearchWorkbenchService service = mock(StockResearchWorkbenchService.class);
     ResearchSnapshot snapshot = new ResearchSnapshot(
         "sh600519", ResearchSnapshotStatus.FULL, OffsetDateTime.now(), Map.of());
+    Set<ResearchSectionType> legacy = Set.of(ResearchSectionType.QUOTE, ResearchSectionType.PROFILE,
+        ResearchSectionType.FINANCIALS, ResearchSectionType.FUND_FLOW, ResearchSectionType.OWNERSHIP,
+        ResearchSectionType.EVENTS);
     Set<ResearchSectionType> allSections = Set.of(ResearchSectionType.values());
-    when(service.getSnapshot("600519", Set.of(ResearchSectionType.QUOTE))).thenReturn(snapshot);
-    when(service.getSnapshot("600519", allSections)).thenReturn(snapshot);
+    when(service.getSnapshot("600519", legacy, false, false)).thenReturn(snapshot);
+    when(service.getSnapshot("600519", Set.of(ResearchSectionType.QUOTE), false, false)).thenReturn(snapshot);
+    when(service.getSnapshot("600519", allSections, false, false)).thenReturn(snapshot);
 
     mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot")
             .param("sections", " "))
@@ -82,12 +112,17 @@ class ResearchWorkbenchControllerTest {
     mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot")
             .param("sections", "quote,profile,financials,fund-flow,ownership,events"))
         .andExpect(status().isOk());
+    mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot")
+            .param("sections", "quote,profile,profile-basic,PROFILE-CONCEPTS,financials,fund-flow,ownership,events"))
+        .andExpect(status().isOk());
+    verify(service).getSnapshot("600519", legacy, false, false);
+    verify(service).getSnapshot("600519", allSections, false, false);
   }
 
   @Test
   void snapshot_masksUnexpectedServiceFailure() throws Exception {
     StockResearchWorkbenchService service = mock(StockResearchWorkbenchService.class);
-    when(service.getSnapshot("600519", Set.of(ResearchSectionType.QUOTE)))
+    when(service.getSnapshot("600519", Set.of(ResearchSectionType.QUOTE), false, false))
         .thenThrow(new RuntimeException("upstream host secret.example response body"));
 
     mockMvc(service).perform(get("/api/market/stocks/600519/research-snapshot"))

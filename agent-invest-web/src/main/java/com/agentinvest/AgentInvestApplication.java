@@ -33,6 +33,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class AgentInvestApplication {
 
     public static void main(String[] args) {
+        // 画像、数据中心和其余东财请求分别限速，同一主机共享时段。可用 -D 分别关闭。
+        System.getProperties().putIfAbsent("stockcrawler.eastmoney.separatePush2Throttle", "true");
+        System.getProperties().putIfAbsent("stockcrawler.eastmoney.separateDatacenterThrottle", "true");
         SpringApplication.run(AgentInvestApplication.class, args);
     }
 }
