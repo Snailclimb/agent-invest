@@ -310,6 +310,10 @@ public class MarketDataService {
         if (result == null || !result.isSuccess() || result.getData() == null) {
             return false;
         }
+        // 东财公司概况可能只含静态字段，再次请求同一来源也无法补齐报价。
+        if (result.getSource() != null && result.getSource().contains("eastmoney")) {
+            return false;
+        }
         StockBasicInfo data = result.getData();
         return !hasText(data.getIndustry())
                 || !hasText(data.getListDate())

@@ -38,6 +38,20 @@ class MarketDataServiceTest {
     }
 
     @Test
+    void getStockBasicInfo_doesNotRepeatEastMoneyForStaticOnlyFallback() {
+        AStockDataClient client = mock(AStockDataClient.class);
+        StockIntelligenceService intelligence = mock(StockIntelligenceService.class);
+        var company = new StockBasicInfo();
+        company.setIndustry("食品饮料-饮料-白酒");
+        company.setListDate("2001-08-27");
+        var fallback = DataResult.success(company, "stock-info:eastmoney-limited-fallback", 10L);
+        when(client.getStockBasicInfo("600519")).thenReturn(fallback);
+
+        assertThat(service(client, intelligence).getStockBasicInfo("600519")).isSameAs(fallback);
+        verifyNoInteractions(intelligence);
+    }
+
+    @Test
     void getStockBasicInfo_enrichesMissingProfileFieldsFromEastMoney() throws Exception {
         AStockDataClient client = mock(AStockDataClient.class);
         StockIntelligenceService stockIntelligenceService = mock(StockIntelligenceService.class);

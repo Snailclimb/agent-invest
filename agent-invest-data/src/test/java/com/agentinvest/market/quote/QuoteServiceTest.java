@@ -100,6 +100,8 @@ class QuoteServiceTest {
 
     @Test
     void returnsStaleWithoutCallingUpstreamWhenProviderBudgetIsUnavailable() {
+        Clock tradingClock = Clock.fixed(
+                Instant.parse("2026-07-10T02:00:00Z"), ZoneId.of("Asia/Shanghai"));
         RecordingDataSource source = new RecordingDataSource();
         RedisLeaseService leaseService = mock(RedisLeaseService.class);
         RedisLeaseService.Lease lease = mock(RedisLeaseService.Lease.class);
@@ -109,7 +111,8 @@ class QuoteServiceTest {
         when(valueOperations.get("market:quote:stale:sh600000"))
                 .thenReturn(StockQuote.builder()
                         .code("sh600000")
-                        .time(LocalDateTime.now())
+                        .price(new BigDecimal("10.00"))
+                        .time(LocalDateTime.now(tradingClock).minusMinutes(1))
                         .build());
         when(healthService.getAvailableQuoteSources()).thenReturn(List.of(source));
         when(leaseService.tryAcquire(any(String.class), eq(Duration.ofSeconds(10))))
@@ -117,10 +120,11 @@ class QuoteServiceTest {
         when(tokenBucketService.tryAcquire("tencent", Duration.ofMillis(500), 2))
                 .thenReturn(false);
         QuoteService service = new QuoteService(
-                List.of(source), redisTemplate, healthService, leaseService, tokenBucketService);
+                List.of(source), redisTemplate, healthService, leaseService, tokenBucketService, tradingClock);
 
         List<StockQuote> quotes = service.getRealTimeQuotes(List.of("sh600000"));
 
+        verify(tokenBucketService).tryAcquire("tencent", Duration.ofMillis(500), 2);
         assertThat(quotes).hasSize(1);
         assertThat(quotes.getFirst().isStale()).isTrue();
         assertThat(source.batches).isEmpty();
