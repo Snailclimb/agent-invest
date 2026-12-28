@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: xiaojin99/a-stock-crawler
-          ref: 60e8ed28265ef573436e4b593edc934d6d97da2e
+          ref: 989350bfaee51c8397258ca7c17dd58e65322717
           path: .ci-deps/a-stock-crawler
           persist-credentials: false
       - name: Build pinned crawler dependency with repository Maven wrapper
